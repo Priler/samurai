@@ -16,8 +16,8 @@ router = Router(name="admin_actions")
 
 @router.message(
     InMainGroups(),
-    MemberCanRestrictFilter(),
-    Command("ban", prefix="!/")
+    Command("ban", prefix="!/"),
+    MemberCanRestrictFilter()
 )
 async def cmd_ban(message: Message) -> None:
     """Ban a user (reply to their message)."""
@@ -48,8 +48,8 @@ async def cmd_ban(message: Message) -> None:
 
 @router.message(
     InMainGroups(),
-    MemberCanRestrictFilter(),
-    Command("unban", prefix="!/")
+    Command("unban", prefix="!/"),
+    MemberCanRestrictFilter()
 )
 async def cmd_unban(message: Message) -> None:
     """Unban a user (reply to their message)."""

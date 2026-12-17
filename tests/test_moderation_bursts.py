@@ -144,9 +144,11 @@ class ModerationBurstTests(unittest.IsolatedAsyncioTestCase):
         cache.mark_nsfw_profile_checked(123, "hard")
         handler = AsyncMock()
         with patch("middlewares.recent_messages.retrieve_tgmember", create=True,
-                   new=AsyncMock(return_value=SimpleNamespace(status="member"))):
+                   new=AsyncMock(return_value=SimpleNamespace(status="member"))), \
+             patch("middlewares.recent_messages.strikes.strike", new_callable=AsyncMock) as strike:
             await RecentMessagesMiddleware()(handler, self.message(1, text="!me"), {})
         handler.assert_not_awaited()
+        strike.assert_awaited_once()
 
     async def test_admin_and_disabled_nsfw_exemptions_are_preserved(self):
         cache.mark_nsfw_profile_checked(123, "hard")

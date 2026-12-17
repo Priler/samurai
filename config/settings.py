@@ -1,7 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 from tomllib import load
-from typing import Type, TypeVar, List
+from typing import Literal, Type, TypeVar, List
 
 from pydantic import BaseModel, Field, SecretStr, field_validator
 
@@ -95,6 +95,20 @@ class SpamConfig(BaseModel):
     # "log" reports to the logs channel only; "delete" also removes the message
     burst_action: str = "log"
 
+    # bait accounts ("dating" bots with harmless comments), see services/bait.py
+    bait_enabled: bool = True
+    bait_action: Literal["log", "strike"] = "strike"
+    bait_rep_threshold: int = 15      # only accounts below this rep are scored
+    bait_delete_score: int = Field(default=6, gt=0)
+    bait_strong_score: int = Field(default=8, gt=0)
+    bait_penalty: int = Field(default=10, gt=0)         # rep lost per removed message
+    bait_strong_penalty: int = Field(default=20, gt=0)  # same, from bait_strong_score up
+    # bait and explicit-profile accounts are banned at or below this rep
+    strike_ban_reputation: int = Field(default=-50, lt=0)
+    bait_comment_window_seconds: int = 600  # "quick" comment under a channel post
+    bait_wave_window_seconds: int = 180
+    bait_wave_min_accounts: int = Field(default=3, gt=1)
+
     # extra display-name bait tokens, appended to the built-in lists
     name_blacklist_ru: List[str] = Field(default_factory=list)
     name_blacklist_en: List[str] = Field(default_factory=list)
@@ -139,6 +153,7 @@ class NSFWConfig(BaseModel):
 
     check_rep_threshold: int = 50
     profile_check_cooldown: int = 3600
+    profile_photos_to_check: int = Field(default=3, gt=0)
     recent_cleanup_seconds: int = Field(default=300, gt=0)
     recent_messages_max: int = Field(default=100, gt=0)
     recent_users_max: int = Field(default=10000, gt=0)
@@ -210,7 +225,7 @@ class CacheConfig(BaseModel):
     gender_maxsize: int = 500
     
     # nsfw detection cache
-    nsfw_maxsize: int = 200
+    nsfw_maxsize: int = 5000
     nsfw_ttl: int = 3600  # seconds
     
     # batch update interval
@@ -238,6 +253,7 @@ class MLConfig(BaseModel):
 class ReactionsConfig(BaseModel):
     enabled: bool = True
     rep_threshold: int = Field(default=50, ge=0)
+    reconcile_interval_seconds: int = Field(default=21600, gt=0)
 
 
 class Config(BaseModel):

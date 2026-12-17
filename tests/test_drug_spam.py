@@ -25,6 +25,20 @@ class DrugSpamPatternTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertFalse(spam.is_drug_spam(text))
 
+    def test_sample_offers_inside_longer_ads_match(self):
+        for text in ("Дам на пробу 0.3 любого товара, мест всего 3",
+                     "даю на пробу", "Раздам всем на пробу!", "отдам бесплатно на пробу",
+                     "на пробу 0,5 любой позиции", "Дам на прoбу 0.3", "проба 0.5 в лс"):
+            with self.subTest(text=text):
+                self.assertTrue(spam.is_drug_offer(text))
+
+    def test_offer_pattern_ignores_ordinary_sentences(self):
+        for text in ("", "взял на пробу новый чай", "попробуй 0.3", "дам ссылку позже",
+                     "проба пера", "пробу сдал, жду результат", "мне дали попробовать",
+                     "дам на пробу " + "x" * 200):
+            with self.subTest(text=text):
+                self.assertFalse(spam.is_drug_offer(text))
+
 
 class DrugSpamModerationTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
@@ -141,3 +155,21 @@ class DrugSpamModerationTests(unittest.IsolatedAsyncioTestCase):
         )
         self.bot.delete_messages.assert_awaited_once_with(-100123, [9])
         self.update.assert_awaited_once_with(123, violations_count_spam=1, reputation_points=-5)
+
+    async def test_sample_offer_caught_for_farmed_rep_until_trusted(self):
+        text = "Дам на пробу 0.3 любого товара, мест всего 3"
+        self.member.reputation_points = 60
+        self.member.messages_count = 60
+        with patch.object(Message, "delete", new_callable=AsyncMock) as delete:
+            await group_events.on_user_message(self.message(text))
+            delete.assert_awaited_once()
+        self.update.assert_awaited_once_with(123, violations_count_spam=1, reputation_points=-5)
+        self.assertIn("пробы", self.log.await_args.args[2])
+        self.ml.assert_not_called()
+
+        self.update.reset_mock()
+        self.member.messages_count = config.cache.trusted_user_messages
+        with patch.object(Message, "delete", new_callable=AsyncMock) as delete:
+            await group_events.on_user_message(self.message(text))
+            delete.assert_not_awaited()
+        self.update.assert_awaited_once_with(123, messages_count=1, reputation_points=1)

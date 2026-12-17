@@ -24,7 +24,7 @@ _changed = asyncio.Event()
 _dirty_users: set[int] = set()
 _rescan = False
 _retry_until = 0.0
-_synced: TTLCache = TTLCache(maxsize=10000, ttl=30)
+_synced: TTLCache = TTLCache(maxsize=10000, ttl=300)
 _UNAVAILABLE_MEMBER_ERRORS = frozenset({
     "PARTICIPANT_ID_INVALID", "USER_ID_INVALID", "MEMBER NOT FOUND", "USER NOT FOUND",
 })
@@ -222,7 +222,18 @@ async def reconcile_known_members(bot) -> None:
                 await _wait_for_rate_limit()
                 await sync_member(bot, chat_id, member.user_id, force=True)
                 await asyncio.sleep(0.1)
+            # A full scan can take hours, live changes must not wait for it
+            await _sync_dirty_users(bot)
         cursor = members[-1].id
+
+
+async def _sync_dirty_users(bot) -> None:
+    while _dirty_users:
+        user_id = _dirty_users.pop()
+        for chat_id in config.groups.main:
+            await _wait_for_rate_limit()
+            await sync_member(bot, chat_id, user_id)
+            await asyncio.sleep(0.1)
 
 
 async def _wait_for_rate_limit() -> None:
@@ -239,13 +250,8 @@ async def _run(bot) -> None:
             if _rescan or time.monotonic() >= next_scan:
                 _rescan = False
                 await reconcile_known_members(bot)
-                next_scan = time.monotonic() + 300
-            while _dirty_users:
-                user_id = _dirty_users.pop()
-                for chat_id in config.groups.main:
-                    await _wait_for_rate_limit()
-                    await sync_member(bot, chat_id, user_id)
-                    await asyncio.sleep(0.1)
+                next_scan = time.monotonic() + config.reactions.reconcile_interval_seconds
+            await _sync_dirty_users(bot)
         except Exception:
             logger.exception("Reaction permission reconciliation failed; retrying later")
             next_scan = time.monotonic() + 30

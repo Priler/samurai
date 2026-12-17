@@ -160,6 +160,11 @@ def _run_inference(pil_image: Image.Image) -> Optional[dict[str, float]]:
         raise
 
 
+def preload_model() -> None:
+    """Load and warm up the model so the first real check is not slow."""
+    _run_inference(Image.new("RGB", TARGET_SIZE))
+
+
 def unload_model() -> bool:
     """Free memory by unloading model."""
     global _model, _processor, _last_used

@@ -3,9 +3,11 @@ Utility helper functions.
 """
 import datetime
 import html
+import logging
 from typing import Optional
 
 import psutil
+from aiogram.exceptions import TelegramAPIError
 from aiogram.types import Message
 from aiogram.enums import ContentType
 
@@ -98,10 +100,15 @@ async def write_log(
         log_type: Type of log
         chat_title: Name of the chat (for multi-group support)
     """
-    return await bot.send_message(
-        config.groups.logs,
-        generate_log_message(message, log_type, chat_title)
-    )
+    try:
+        return await bot.send_message(
+            config.groups.logs,
+            generate_log_message(message, log_type, chat_title)
+        )
+    except TelegramAPIError:
+        # The logs chat is rate limited during raids; moderation must go on
+        logging.getLogger(__name__).exception("Failed to write to the logs chat")
+        return None
 
 
 def get_restriction_time(string: str) -> Optional[int]:

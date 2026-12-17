@@ -320,12 +320,21 @@ def check_name_for_violations(name: str) -> bool:
          _NAME_BLACKLIST_RU + tuple(config.spam.name_blacklist_ru)),
     )
 
+    raw = normalize_text(name).casefold()
     for normalized, blacklist in checks:
         collapsed = _NAME_SEPARATORS_RE.sub("", normalized)
         for token in blacklist:
+            token = token.casefold()
+            if not token.isalpha():
+                # Emoji have no word boundary, and confusable folding above
+                # rewrites digits ("18+" -> "i8+"): compare with the raw name
+                start = r"(?<!\w)" if token[0].isalnum() else ""
+                if re.search(start + re.escape(token), raw):
+                    return False
+                continue
             # Anchor at a word start so bait words still match with any suffix
             # ("порнуха", "sexchat") without firing on Middlesex or Профессор.
-            pattern = re.compile(r"\b" + re.escape(token.casefold()))
+            pattern = re.compile(r"\b" + re.escape(token))
             if pattern.search(normalized) or pattern.search(collapsed):
                 return False
 

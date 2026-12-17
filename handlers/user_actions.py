@@ -4,6 +4,7 @@ User action handlers (report, @admin).
 import logging
 
 from aiogram import Router, F
+from aiogram.dispatcher.event.bases import SkipHandler
 from aiogram.filters import Command
 from aiogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
@@ -207,3 +208,6 @@ async def calling_all_units(message: Message) -> None:
         )
     except TelegramAPIError:
         logger.exception("Failed to send @admin alert")
+
+    # "@admin" must not exempt the rest of the text from moderation
+    raise SkipHandler()

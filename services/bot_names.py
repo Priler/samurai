@@ -128,6 +128,11 @@ class BotNameStore:
                 return None
             return self._state["names"].get(normalize_name(name))
 
+    async def is_exempt(self, user_id: int) -> bool:
+        async with self._lock:
+            await self._load()
+            return str(user_id) in self._state["exempt_users"]
+
     async def exempt(self, user_id: int) -> None:
         async with self._lock:
             await self._load()

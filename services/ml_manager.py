@@ -56,6 +56,18 @@ async def _monitor_loop() -> None:
             logger.error(f"Error in ML monitor: {e}")
 
 
+async def preload_models() -> None:
+    """Load models in the background; the first message would otherwise wait for it."""
+    for name, module, needed in (("spam", spam, True), ("NSFW", nsfw, config.nsfw.enabled)):
+        if not needed:
+            continue
+        try:
+            await asyncio.to_thread(module.preload_model)
+            logger.info("%s model preloaded", name)
+        except Exception:
+            logger.exception("Failed to preload %s model; it will load on first use", name)
+
+
 def start_monitor() -> None:
     """Start the background monitor task."""
     global _task

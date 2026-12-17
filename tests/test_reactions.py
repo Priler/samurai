@@ -400,13 +400,18 @@ class ReactionPolicyTests(unittest.IsolatedAsyncioTestCase):
             chat=Chat(id=-100123, type="supergroup"), from_user=self.user,
         ).as_(self.bot)
 
+        await self.sync()
+        self.bot.reset_mock()
+
         async def handler(event, data):
+            # Moderation must not wait for permission API calls
+            self.assertEqual(self.bot.mock_calls, [])
             await cache.queue_member_update(123, reputation_points=1)
             return "handled"
 
         self.assertEqual(await ReactionsMiddleware()(handler, message, {}), "handled")
         self.assertTrue(self.role.can_react_to_messages)
-        self.assertEqual(self.bot.restrict_chat_member.await_count, 2)
+        self.assertEqual(self.bot.restrict_chat_member.await_count, 1)
 
     async def test_initial_reconciliation_checks_known_members_in_configured_chats(self):
         with patch.object(reactions.asyncio, "sleep", new_callable=AsyncMock):

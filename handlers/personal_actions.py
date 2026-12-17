@@ -178,8 +178,8 @@ async def cmd_chat_id(message: Message) -> None:
 
 @router.message(
     InMainGroups(),
-    IsAdminFilter(),
-    Command("ping", prefix="!")
+    Command("ping", prefix="!"),
+    IsAdminFilter()
 )
 async def cmd_ping_bot(message: Message) -> None:
     """Check if bot is alive and show system stats."""
@@ -227,8 +227,8 @@ async def cmd_ping_bot(message: Message) -> None:
 
 @router.message(
     InMainGroups(),
-    IsAdminFilter(),
-    Command("prof", "мат", prefix="!")
+    Command("prof", "мат", prefix="!"),
+    IsAdminFilter()
 )
 async def cmd_profanity_check(message: Message) -> None:
     """Check text for profanity (admin only)."""

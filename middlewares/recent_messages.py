@@ -10,7 +10,8 @@ from config import config
 from services.recent_messages import track_recent_message, delete_recent_messages, delete_message_if_present
 from services.cache import get_cached_nsfw_profile_result, retrieve_tgmember
 from services.bot_names import enforce_learned_name
-from utils.enums import MemberStatus
+from services import strikes
+from utils import MemberStatus, escape_html, get_message_text
 
 
 class RecentMessagesMiddleware(BaseMiddleware):
@@ -45,6 +46,16 @@ class RecentMessagesMiddleware(BaseMiddleware):
                     member = await retrieve_tgmember(event.bot, *key)
                     if member.status not in MemberStatus.admin_statuses():
                         await delete_message_if_present(event)
+                        if (get_cached_nsfw_profile_result(event.from_user.id) == "hard"
+                                and event.edit_date is None
+                                and not await strikes.is_exempt(event.from_user.id)):
+                            await strikes.strike(
+                                event.bot, event.chat, event.from_user, config.spam.bait_penalty,
+                                "🔞 NSFW профиль",
+                                escape_html(get_message_text(event) or "[медиа без текста]"),
+                                message_id=event.message_id,
+                            )
+                            return None
                         await delete_recent_messages(
                             event.bot, *key, exclude_message_id=event.message_id,
                         )

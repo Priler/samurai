@@ -37,10 +37,10 @@ new_users_nomedia = 7776000
 
 [spam]
 # after what amount of messages, anti-spam AI will stop checking this user
-member_messages_threshold = 15
+member_messages_threshold = 50
 
 # OR after what amount of reputation points, anti-spam will stop checking this user
-member_reputation_threshold = 15
+member_reputation_threshold = 50
 
 # reputation points user must have, to be allowed to send media type messages
 allow_media_threshold = 15
@@ -111,6 +111,34 @@ burst_alert_cooldown = 300
 burst_action = "log"
 
 
+# Bait accounts: "dating" bots that post harmless on-topic comments.
+# Weak signals (decorated female name, first messages, quick comment, bio,
+# attached channel, repeated text, wave of similar accounts) are added up
+bait_enabled = true
+
+# "log"    = report only
+# "strike" = remove messages and take reputation; the ban comes only
+#            when reputation falls to strike_ban_reputation
+bait_action = "strike"
+bait_rep_threshold = 15
+bait_delete_score = 6
+
+# reputation lost per removed message; the stronger one applies from bait_strong_score
+bait_penalty = 10
+bait_strong_score = 8
+bait_strong_penalty = 20
+
+# bait accounts and accounts with explicit avatars are banned at or below this
+strike_ban_reputation = -50
+
+bait_comment_window_seconds = 600
+
+# this many decorated newcomers within the window count as a wave;
+# earlier members of the wave are struck too
+bait_wave_window_seconds = 180
+bait_wave_min_accounts = 3
+
+
 # Display-name blacklists
 # appended to the built-in lists (porn/18+/onlyfans/etc)
 name_blacklist_ru = ["🎀", "впн", "🌼", "лс", "личк"]
@@ -121,7 +149,7 @@ name_blacklist_en = ["🎀", "vpn", "🌼", "pm"]
 autoban_enabled = true
 
 # how much violations required to autoban the member (it's only spam violations)
-autoban_threshold = 20
+autoban_threshold = 10
 
 # only auto ban if a member's rep is lower than this threshold
 autoban_rep_threshold = 50
@@ -176,6 +204,9 @@ check_rep_threshold = 50
 # delay between profile checks (if the user changes the profile picture, etc)
 profile_check_cooldown = 3600
 
+# how many of the latest profile photos to check (older ones only count if explicit)
+profile_photos_to_check = 3
+
 # after an NSFW detection, remove this user's messages from the last N seconds
 recent_cleanup_seconds = 300
 
@@ -200,7 +231,7 @@ tgmembers_ttl = 600  # seconds
 gender_maxsize = 300
 
 # NSFW detection cache
-nsfw_maxsize = 100
+nsfw_maxsize = 5000
 nsfw_ttl = 3600  # seconds (1 hour)
 
 # How often to flush pending DB updates
@@ -286,3 +317,6 @@ check_interval_seconds = 60
 # Only non-admin members at or above this reputation can react in discussion groups
 enabled = true
 rep_threshold = 50
+
+# full rescan of all known members (active members are synced on every message)
+reconcile_interval_seconds = 21600

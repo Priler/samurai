@@ -51,13 +51,27 @@ _DRUG_SPAM_PATTERN = re.compile(
 _DRUG_CONFUSABLES = str.maketrans({"a": "а", "o": "о", "p": "р"})
 
 
+# Explicit sample offers inside a longer ad ("Дам на пробу 0.3 любого товара").
+# Unlike the whole-message bait above these are unambiguous enough to check
+# for every non-trusted user, so farmed-reputation accounts are covered too.
+_OFFER_VERB = r"(?:дам|даю|отдам|раздам|раздаю|отсыплю|угощу|выдам|выдаю)"
+_DRUG_OFFER_PATTERN = re.compile(
+    rf"(?<!\w){_OFFER_VERB}\s+(?:\w+\s+){{0,2}}?{_SAMPLE_BAIT}(?!\w)"
+    rf"|(?<!\w){_SAMPLE_BAIT}\s+[0-9]{{0,2}}[.,][0-9]{{1,2}}(?![0-9])"
+)
+
+
+def _normalize_bait(text: str) -> str:
+    normalized = unicodedata.normalize("NFKC", text).casefold()
+    normalized = "".join(char for char in normalized if unicodedata.category(char) != "Cf")
+    return normalized.translate(_DRUG_CONFUSABLES).strip()
+
+
 def is_drug_spam(text: str) -> bool:
     """Recognize short sample/weight bait; caller must apply reputation gating."""
     if not text or len(text) > 80:
         return False
-    normalized = unicodedata.normalize("NFKC", text).casefold()
-    normalized = "".join(char for char in normalized if unicodedata.category(char) != "Cf")
-    normalized = normalized.translate(_DRUG_CONFUSABLES).strip()
+    normalized = _normalize_bait(text)
 
     def decoration(char: str) -> bool:
         return char.isspace() or unicodedata.category(char)[0] in ("P", "S") or char == "\ufe0f"
@@ -68,6 +82,13 @@ def is_drug_spam(text: str) -> bool:
     while normalized and decoration(normalized[-1]):
         normalized = normalized[:-1]
     return _DRUG_SPAM_PATTERN.fullmatch(normalized) is not None
+
+
+def is_drug_offer(text: str) -> bool:
+    """Recognize an explicit drug-sample offer anywhere in a short message."""
+    if not text or len(text) > 200:
+        return False
+    return _DRUG_OFFER_PATTERN.search(_normalize_bait(text)) is not None
 
 
 def _get_tokenizer() -> AutoTokenizer:
@@ -180,10 +201,7 @@ def preload_model() -> None:
     Preload the ML model (call during startup if you want eager loading).
     Useful if you want to avoid latency on first spam check.
     """
-    with _lock:
-        _get_tokenizer()
-        _get_model()
-        _touch()
+    _run_inference("привет")  # also warms up torch
 
 
 def unload_model() -> bool:

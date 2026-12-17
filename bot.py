@@ -36,11 +36,12 @@ logger = logging.getLogger(__name__)
 
 # Global reference to scheduler task for cleanup
 _scheduler_task: asyncio.Task | None = None
+_preload_task: asyncio.Task | None = None
 
 
 async def on_startup(bot: Bot) -> None:
     """Startup hook."""
-    global _scheduler_task
+    global _scheduler_task, _preload_task
     
     logger.info("Bot starting up...")
 
@@ -62,6 +63,7 @@ async def on_startup(bot: Bot) -> None:
 
     # Start ML model auto-unload monitor
     ml_manager.start_monitor()
+    _preload_task = asyncio.create_task(ml_manager.preload_models())
 
     # Set health check to ready
     if config.healthcheck.enabled:

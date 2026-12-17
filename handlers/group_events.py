@@ -13,6 +13,7 @@ from contextlib import suppress
 from datetime import datetime
 from typing import Optional
 
+from aiohttp import ClientError
 from aiogram import Router, F, Bot
 from aiogram.types import (
     Message, ContentType, InlineKeyboardMarkup, InlineKeyboardButton,
@@ -22,7 +23,7 @@ from aiogram.types import (
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.filters import Command
 
-from PIL import Image
+from PIL import Image, UnidentifiedImageError
 import numpy as np
 from cachetools import TTLCache
 
@@ -33,7 +34,7 @@ from services import (
     retrieve_or_create_member, retrieve_tgmember, detect_gender,
     check_for_profanity_all, check_name_for_violations, Gender
 )
-from services.spam import predict as ruspam_predict, is_drug_spam
+from services.spam import predict as ruspam_predict, is_drug_spam, is_drug_offer
 from services.nsfw import classify_explicit_content as nsfw_predict
 from services.cache import (
     queue_member_update, 
@@ -46,7 +47,7 @@ from services.cache import (
     MemberData
 )
 from services.announcements import track_message
-from services import burst
+from services import bait, burst, strikes
 from services import reactions
 from services.recent_messages import delete_recent_messages, delete_message_if_present, ban_and_cleanup
 from utils import (
@@ -61,7 +62,8 @@ router = Router(name="group_events")
 MEDIA_CONTENT_TYPES = {
     ContentType.PHOTO, ContentType.VIDEO, ContentType.AUDIO,
     ContentType.DOCUMENT, ContentType.VOICE, ContentType.VIDEO_NOTE,
-    ContentType.ANIMATION, ContentType.STICKER
+    ContentType.ANIMATION, ContentType.STICKER,
+    ContentType.STORY, ContentType.PAID_MEDIA
 }
 
 # media types only handled by on_user_media (not covered by on_user_message)
@@ -574,6 +576,12 @@ async def _process_user_message(message: Message, count_clean_message: bool) -> 
     if message.from_user is None:
         return
 
+    # Anonymous admins and the linked channel write under shared service accounts
+    if message.sender_chat is not None and (
+            message.sender_chat.id == message.chat.id
+            or config.groups.is_linked_channel(message.sender_chat.id)):
+        return
+
     if count_clean_message and message.external_reply and await _handle_external_reply(message):
         return
     if count_clean_message and message.forward_origin and await _handle_user_forward(message):
@@ -592,6 +600,16 @@ async def _process_user_message(message: Message, count_clean_message: bool) -> 
     if (count_clean_message and config.spam.burst_enabled
             and member.reputation_points < config.spam.burst_rep_threshold):
         burst_cohort = burst.record_newcomer(message.chat.id, message.from_user.id)
+
+    # Same reason for observing here: waves include messages other rules remove
+    signals = None
+    if (count_clean_message and config.spam.bait_enabled and message.sender_chat is None
+            and not is_trusted_user(member)
+            and member.reputation_points < config.spam.bait_rep_threshold):
+        signals = bait.observe(
+            message.chat.id, message.from_user, get_message_text(message),
+            member.messages_count, _is_quick_comment(message),
+        )
 
     # Telegram embeds custom emoji artwork in text/caption entities, so the
     # usual media-type and Unicode single-emoji checks do not cover it.
@@ -622,9 +640,12 @@ async def _process_user_message(message: Message, count_clean_message: bool) -> 
 
     if msg_text is not None:
         # Drug-shop bots often post only a sample request or a gram quantity.
+        # Explicit sample offers ("дам на пробу ...") are checked for every
+        # non-trusted user: these accounts farm enough rep to skip ML.
         if (config.spam.drug_spam_enabled
-                and member.reputation_points < config.spam.drug_spam_rep_threshold
-                and is_drug_spam(msg_text)):
+                and ((member.reputation_points < config.spam.drug_spam_rep_threshold
+                      and is_drug_spam(msg_text))
+                     or (not is_trusted_user(member) and is_drug_offer(msg_text)))):
             await delete_message_if_present(message)
             if count_clean_message:
                 await queue_member_update(user_id, violations_count_spam=1, reputation_points=-5)
@@ -723,6 +744,9 @@ async def _process_user_message(message: Message, count_clean_message: bool) -> 
                 await _maybe_autoban(message, member, 10, "ссылка")
             return
 
+        if signals is not None and await _check_bait_account(message, msg_text, signals):
+            return
+
         # no profanity - check spam
         # skip expensive ML for trusted users
         should_check_spam = not is_trusted_user(member) and (
@@ -741,10 +765,28 @@ async def _process_user_message(message: Message, count_clean_message: bool) -> 
             
             if count_clean_message:
                 await _maybe_autoban(message, member, 5, "спам")
+            await write_log(
+                message.bot,
+                f"{escape_html(msg_text)}\n\n<i>Автор:</i> {user_mention(message.from_user)}",
+                "🤖 Антиспам (ML)", message.chat.title,
+            )
             return
 
     # check for unwanted content (nsfw, suspicious profiles)
     handled = await check_for_unwanted(message, msg_text, member)
+
+    # an explicit avatar costs reputation, more so on an account that looks like bait
+    if (handled and count_clean_message
+            and get_cached_nsfw_profile_result(user_id) == NSFW_HARD
+            and not await strikes.is_exempt(user_id)):
+        strong = signals is not None and signals.reaches(
+            config.spam.bait_strong_score, bait.NSFW_AVATAR_POINTS)
+        await strikes.strike(
+            message.bot, message.chat, message.from_user,
+            config.spam.bait_strong_penalty if strong else config.spam.bait_penalty,
+            "🔞 NSFW профиль", escape_html(msg_text or "[медиа без текста]"),
+            message_id=message.message_id,
+        )
 
     # coordinated newcomer burst (many fresh accounts talking at once)
     if not handled and count_clean_message:
@@ -773,6 +815,86 @@ def _linked_channel_post_date(message: Message) -> Optional[datetime]:
     if not config.groups.is_linked_channel(origin.chat.id):
         return None
     return origin.date
+
+
+def _is_quick_comment(message: Message) -> bool:
+    post_date = (
+        _linked_channel_post_date(message.reply_to_message)
+        if message.reply_to_message else None
+    )
+    return post_date is not None and (
+        0 <= (message.date - post_date).total_seconds() <= config.spam.bait_comment_window_seconds
+    )
+
+
+async def _check_bait_account(
+    message: Message, msg_text: Optional[str], signals: bait.BaitSignals
+) -> bool:
+    """Act on bait accounts. Returns True only when the message was removed."""
+    user = message.from_user
+    if not signals.reaches(config.spam.bait_strong_score):
+        async def classify(sizes) -> Optional[str]:
+            return (await _classify_photo(message.bot, user.id, sizes))[0]
+
+        await bait.inspect_profile(message.bot, user.id, signals, classify)
+    if not signals.reaches(config.spam.bait_delete_score) or await strikes.is_exempt(user.id):
+        return False
+
+    details = strikes.format_signals(msg_text or "[медиа без текста]", signals)
+    if config.spam.bait_action == "log":
+        await write_log(
+            message.bot, f"{details}\n<i>Автор:</i> {user_mention(user)}",
+            "💘 Бот-приманка (наблюдение)", message.chat.title,
+        )
+        return False
+
+    points = (config.spam.bait_strong_penalty if signals.reaches(config.spam.bait_strong_score)
+              else config.spam.bait_penalty)
+    bait.claim_strike(message.chat.id, user.id)
+    await delete_message_if_present(message)
+    await strikes.strike(message.bot, message.chat, user, points, "💘 Бот-приманка", details,
+                         message_id=message.message_id)
+
+    # The first members of a wave wrote before it was recognizable as one
+    for earlier in signals.wave:
+        if not await strikes.is_exempt(earlier.id) and bait.claim_strike(message.chat.id, earlier.id):
+            await strikes.strike(message.bot, message.chat, earlier, points, "💘 Бот-приманка",
+                                 strikes.format_signals(None, signals))
+    return True
+
+
+def _pick_photo_size(sizes):
+    """Smallest size that still covers the model input; the original is wasted traffic."""
+    for size in sizes[:-1]:
+        if min(size.width, size.height) >= NSFW_INPUT_SIZE:
+            return size
+    return sizes[-1]
+
+
+def _predict_image_bytes(data: bytes) -> dict:
+    """Decode and classify; runs in a worker thread."""
+    with Image.open(io.BytesIO(data)) as image:
+        return nsfw_predict(np.asarray(image.convert("RGB")))
+
+
+async def _classify_photo(bot, user_id: int, sizes) -> tuple[Optional[str], Optional[dict]]:
+    """Return (level, scores). Level is None when the photo could not be checked."""
+    photo = _pick_photo_size(sizes)
+    cached = get_cached_nsfw_result(user_id, photo.file_unique_id)
+    if cached is not None:
+        return cached, None
+    try:
+        img_file = await bot.get_file(photo.file_id)
+        file_bytes = await bot.download_file(img_file.file_path)
+        prediction = await asyncio.to_thread(_predict_image_bytes, file_bytes.getvalue())
+    except (TelegramAPIError, ClientError, asyncio.TimeoutError, UnidentifiedImageError, OSError):
+        logging.getLogger(__name__).exception("Failed to check a photo of user %s", user_id)
+        return None, None
+    if not any(prediction.values()):  # all-zero fallback means inference failed
+        return None, None
+    level = classify_nsfw_level(prediction)
+    cache_nsfw_result(user_id, photo.file_unique_id, level)
+    return level, prediction
 
 
 async def check_for_unwanted(message: Message, msg_text: Optional[str], member: MemberData) -> bool:
@@ -809,21 +931,9 @@ async def check_for_unwanted(message: Message, msg_text: Optional[str], member: 
 
     # in-chat image nsfw check
     if message.content_type == ContentType.PHOTO and is_low_rep:
-        photo = message.photo[-1]
-        cached = get_cached_nsfw_result(user_id, photo.file_unique_id)
+        level, prediction = await _classify_photo(message.bot, user_id, message.photo)
 
-        if cached is None:
-            img_file = await message.bot.get_file(photo.file_id)
-            file_bytes = await message.bot.download_file(img_file.file_path)
-            image = Image.open(io.BytesIO(file_bytes.getvalue())).convert("RGB")
-            prediction = await asyncio.to_thread(nsfw_predict, np.asarray(image))
-            level = classify_nsfw_level(prediction)
-            cache_nsfw_result(user_id, photo.file_unique_id, level)
-        else:
-            level = cached
-            prediction = None
-
-        if level != NSFW_NONE:
+        if level not in (None, NSFW_NONE):
             extra = f"<i>Scores:</i> {_format_nsfw_scores(prediction)}" if prediction else None
             hard = level == NSFW_HARD
             await _report_nsfw(
@@ -866,22 +976,14 @@ async def check_for_unwanted(message: Message, msg_text: Optional[str], member: 
             logging.getLogger(__name__).exception("Failed to retrieve profile photos for user %s", user_id)
             return False
 
-        if profile_photos.photos:
-            photo = profile_photos.photos[0][-1]
-            cached = get_cached_nsfw_result(user_id, photo.file_unique_id)
-
-            if cached is None:
-                img_file = await message.bot.get_file(photo.file_id)
-                file_bytes = await message.bot.download_file(img_file.file_path)
-                image = Image.open(io.BytesIO(file_bytes.getvalue())).convert("RGB")
-                prediction = await asyncio.to_thread(nsfw_predict, np.asarray(image))
-                level = classify_nsfw_level(prediction)
-                cache_nsfw_result(user_id, photo.file_unique_id, level)
-            else:
-                level = cached
-                prediction = None
-
-            if level != NSFW_NONE:
+        unchecked = False
+        for index, sizes in enumerate(profile_photos.photos[:config.nsfw.profile_photos_to_check]):
+            level, prediction = await _classify_photo(message.bot, user_id, sizes)
+            if level is None:
+                unchecked = True
+                continue
+            # Older photos are not on display, so only explicit ones count
+            if level == NSFW_HARD or (level == NSFW_SOFT and index == 0):
                 mark_nsfw_profile_checked(user_id, level)
                 extra = f"<i>Scores:</i> {_format_nsfw_scores(prediction)}" if prediction else None
                 hard = level == NSFW_HARD
@@ -893,7 +995,8 @@ async def check_for_unwanted(message: Message, msg_text: Optional[str], member: 
                 )
                 return True
 
-        mark_nsfw_profile_checked(user_id)
+        if not unchecked:
+            mark_nsfw_profile_checked(user_id)
 
     return False
 
@@ -1115,6 +1218,7 @@ def _contains_chinese(text: str) -> bool:
 NSFW_NONE = "none"
 NSFW_SOFT = "soft"
 NSFW_HARD = "hard"
+NSFW_INPUT_SIZE = 256
 
 
 def _is_soft_nsfw(prediction: dict) -> bool:

@@ -48,6 +48,8 @@ class LearnedBotNameTests(unittest.IsolatedAsyncioTestCase):
             patch.object(bot_names, "retrieve_or_create_member", new=AsyncMock(return_value=self.member)),
             patch.object(bot_names, "retrieve_tgmember", new=AsyncMock(return_value=self.role)),
             patch.object(bot_names, "queue_member_update", self.penalty),
+            patch.object(callbacks, "retrieve_or_create_member",
+                         new=AsyncMock(return_value=SimpleNamespace(reputation_points=0, violations_count_spam=0))),
             patch.object(config.spam, "learned_name_rep_threshold", 30),
             patch.object(config.spam, "learned_name_autoban_threshold", 5),
             patch.object(config.spam, "autoban_enabled", True),

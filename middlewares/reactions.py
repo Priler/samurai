@@ -14,7 +14,7 @@ class ReactionsMiddleware(BaseMiddleware):
                 or event.from_user is None or event.from_user.is_bot
                 or event.sender_chat is not None or event.is_automatic_forward):
             return await handler(event, data)
-        await reactions.sync_member(event.bot, event.chat.id, event.from_user.id)
+        # Moderation goes first: a sync can take several API calls
         try:
             return await handler(event, data)
         finally:

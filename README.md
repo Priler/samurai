@@ -7,6 +7,7 @@ With reports, logs, profanity filter, anti-spam AI, NSFW detection, reputation s
 
 - **Anti-Profanity**: Automatically detects and removes messages containing profanity (Russian/English)
 - **Anti-Spam**: ML-based spam detection for new users
+- **Bait-Account Detection**: Scores newcomers by name, bio, attached channel, timing, repeated text and waves of similar accounts
 - **NSFW Detection**: Analysis of eligible in-chat images and user profile photos, with recent-message cleanup after detection
 - **Reputation System**: Users gain reputation through positive participation
 - **Report System**: Users can report messages to admins
