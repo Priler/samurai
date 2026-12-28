@@ -36,10 +36,26 @@ def get_message_text(message: Message) -> Optional[str]:
         ContentType.ANIMATION,
         ContentType.AUDIO,
         ContentType.VOICE,
-        ContentType.VIDEO_NOTE
+        ContentType.VIDEO_NOTE,
+        ContentType.PAID_MEDIA,
+        ContentType.LIVE_PHOTO
     ):
         return message.caption
-    return None
+
+    parts = []
+    if message.content_type == ContentType.POLL:
+        poll = message.poll
+        parts = [poll.question, poll.description, *(option.text for option in poll.options), poll.explanation]
+    elif message.content_type == ContentType.VENUE:
+        parts = [message.venue.title, message.venue.address]
+    elif message.content_type == ContentType.CHECKLIST:
+        parts = [message.checklist.title, *(task.text for task in message.checklist.tasks)]
+    return "\n".join(part for part in parts if part) or None
+
+
+def has_extra_content(message: Message) -> bool:
+    """Whether a command message carries more than the bare command."""
+    return message.text is None or len(message.text.split()) > 1
 
 
 def user_mention(from_user) -> str:

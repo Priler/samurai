@@ -124,6 +124,37 @@ class MemberUpdateTests(unittest.IsolatedAsyncioTestCase):
         await cache.flush_member_updates()
         self.assertEqual((await Member.objects.get(user_id=123)).reputation_points, 102)
 
+    async def test_batch_flush_writes_everyone_and_keeps_the_cache(self):
+        await Member.objects.create(user_id=456, reputation_points=1)
+        cached = await cache.retrieve_or_create_member(123)
+        await cache.queue_member_update(123, messages_count=1, reputation_points=2)
+        await cache.queue_member_update(456, reputation_points=-5)
+        self.assertEqual(await cache.flush_member_updates(), 2)
+        stored = await Member.objects.get(user_id=123)
+        self.assertEqual((stored.messages_count, stored.reputation_points), (8, 12))
+        self.assertEqual((await Member.objects.get(user_id=456)).reputation_points, -4)
+        # A handler still holding this object must see later penalties
+        await cache.queue_member_update(123, violations_count_spam=1)
+        self.assertEqual((cached.reputation_points, cached.violations_count_spam), (12, 1))
+
+    async def test_failed_batch_is_rolled_back_and_applied_once(self):
+        await Member.objects.create(user_id=456, reputation_points=0)
+        actual, calls = cache._write_member_deltas, []
+
+        async def fail_second(user_id, changes):
+            calls.append(user_id)
+            if len(calls) == 2:
+                raise RuntimeError("bad row")
+            await actual(user_id, changes)
+
+        await cache.queue_member_update(123, reputation_points=1)
+        await cache.queue_member_update(456, reputation_points=1)
+        with patch.object(cache, "_write_member_deltas", side_effect=fail_second), \
+             self.assertLogs("services.cache", level="WARNING"):
+            await cache.flush_member_updates()
+        self.assertEqual((await Member.objects.get(user_id=123)).reputation_points, 11)
+        self.assertEqual((await Member.objects.get(user_id=456)).reputation_points, 1)
+
     async def test_owner_commands_use_serialized_edits(self):
         message = SimpleNamespace(
             text="!setlvl 20", reply=AsyncMock(),

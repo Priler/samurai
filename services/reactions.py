@@ -209,6 +209,26 @@ async def ban_member(bot, **kwargs):
     return result
 
 
+async def lift_restrictions(bot, chat_id: int, user_id: int):
+    """Unban or fully unmute one user. Returns their role before the change, if known."""
+    async with _lock(chat_id, user_id):
+        role = await lookup_member(bot, chat_id, user_id)
+        if role is None:
+            return None
+        if role.status == "kicked":
+            await bot.unban_chat_member(chat_id=chat_id, user_id=user_id, only_if_banned=True)
+        elif role.status == "restricted":
+            # All permissions lift the restriction; chat defaults still apply
+            await bot.restrict_chat_member(
+                chat_id=chat_id, user_id=user_id,
+                permissions=ChatPermissions(**{name: True for name in ChatPermissions.model_fields}),
+            )
+        invalidate_tgmember_cache(chat_id, user_id)
+        _synced.pop((chat_id, user_id), None)
+    notify_reputation_change(user_id)  # low reputation still means no reactions
+    return role
+
+
 async def reconcile_known_members(bot) -> None:
     """Page existing reputation records; no assumption that every user is in every chat."""
     cursor = 0

@@ -12,10 +12,16 @@ from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from config import config
 from filters import InMainGroups
 from services.reports import begin_report, finish_report
-from utils import escape_html, get_string, _random, get_report_comment, get_url_chat_id, MemberStatus
+from utils import escape_html, get_string, _random, get_report_comment, get_url_chat_id, has_extra_content, MemberStatus
 
 router = Router(name="user_actions")
 logger = logging.getLogger(__name__)
+
+
+def _reject_report(message: Message) -> None:
+    """A rejected /report stays in the chat, so its text still needs moderation."""
+    if has_extra_content(message):
+        raise SkipHandler()
 
 
 @router.message(
@@ -27,7 +33,7 @@ async def cmd_report(message: Message) -> None:
     # check if reply
     if not message.reply_to_message:
         await message.reply(get_string("error-no-reply"))
-        return
+        return _reject_report(message)
 
     reported_msg = message.reply_to_message
     chat_id = message.chat.id
@@ -43,14 +49,14 @@ async def cmd_report(message: Message) -> None:
     # can't report yourself
     if reported_msg.from_user.id == message.from_user.id:
         await message.reply(get_string("error-report-self"))
-        return
+        return _reject_report(message)
 
     # can't report admins
     try:
         user = await message.bot.get_chat_member(chat_id, reported_msg.from_user.id)
         if user.status in MemberStatus.admin_statuses():
             await message.reply(get_string("error-report-admin"))
-            return
+            return _reject_report(message)
     except TelegramBadRequest:
         pass  # user may have left
 
@@ -61,6 +67,10 @@ async def cmd_report(message: Message) -> None:
         except TelegramBadRequest:
             pass
         return
+
+    # check for report message (anything after /report, which may be a caption)
+    msg_parts = (message.text or message.caption or "").split(maxsplit=1)
+    report_message = msg_parts[1] if len(msg_parts) > 1 else None
 
     # check if already reported
     if not await begin_report(
@@ -73,10 +83,6 @@ async def cmd_report(message: Message) -> None:
         except TelegramBadRequest:
             pass
         return
-
-    # check for report message (anything after /report)
-    msg_parts = message.text.split(maxsplit=1)
-    report_message = msg_parts[1] if len(msg_parts) > 1 else None
 
     # reply to reported msg with "under review" 
     try:

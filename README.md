@@ -295,6 +295,10 @@ All behavior settings are available in `config.toml`, including spam thresholds,
 | `!бу` | Fun command (bot pretends to be scared lol) |
 | `@admin` | Call admin attention |
 
+### Translit
+
+Reply with `!рус` (also `!ru`, `!translit`) to a message typed in Latin letters, and the bot rewrites it in Cyrillic. It works by rules, so rare words may keep a wrong letter.
+
 ### Admin Commands
 
 | Command | Description |
@@ -308,6 +312,7 @@ All behavior settings are available in `config.toml`, including spam thresholds,
 
 | Command | Description |
 |---------|-------------|
+| `!purify <id or @username>` | Unban and unmute a user in all main groups, reset negative reputation and spam violations (also as a reply; works in PM). `@username` works only for users the bot has already seen |
 | `!spam` | Mark message as spam (reply) |
 | `!reward <points>` | Add reputation points |
 | `!punish <points>` | Remove reputation points |

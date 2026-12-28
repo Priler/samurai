@@ -10,6 +10,7 @@
 from __future__ import unicode_literals, print_function
 import re
 from copy import deepcopy
+from functools import lru_cache
 from importlib import import_module
 
 from .lang.common import patterns, constants
@@ -138,6 +139,9 @@ class CensorBase:
         self.do_compile = do_compile
         if do_compile:
             self._compile()  # will compile patterns
+
+        # Dozens of regexps run per word, and words repeat a lot across messages
+        self.check_word = lru_cache(maxsize=20000)(self.check_word)
 
     def _compile(self):
         """

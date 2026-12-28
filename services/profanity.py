@@ -69,6 +69,8 @@ _RU_CONFUSABLES = str.maketrans({
 
 # separators spammers wedge between letters ("п.о.р.н.о", "s e x")
 _NAME_SEPARATORS_RE = re.compile(r"[\s._\-*|/\\+~^'\"`,:;!?()\[\]{}]+")
+# up to this length a token may be spelled by initials plus a surname ("В.П. Новиков")
+_SHORT_TOKEN = 3
 
 
 def normalize_text(text: str) -> str:
@@ -301,6 +303,20 @@ _NAME_BLACKLIST_EN = (
 )
 
 
+def _join_single_letters(name: str) -> str:
+    """Undo letter spacing ("s e x y" -> "sexy") without gluing whole words together."""
+    words: list[str] = []
+    spelled = False
+    for part in _NAME_SEPARATORS_RE.split(name):
+        single = len(part) == 1
+        if single and spelled:
+            words[-1] += part
+        elif part:
+            words.append(part)
+        spelled = single
+    return " ".join(words)
+
+
 def check_name_for_violations(name: str) -> bool:
     """
     Check if a name contains violations (blacklisted words or profanity).
@@ -323,6 +339,7 @@ def check_name_for_violations(name: str) -> bool:
     raw = normalize_text(name).casefold()
     for normalized, blacklist in checks:
         collapsed = _NAME_SEPARATORS_RE.sub("", normalized)
+        joined = _join_single_letters(normalized)
         for token in blacklist:
             token = token.casefold()
             if not token.isalpha():
@@ -332,10 +349,16 @@ def check_name_for_violations(name: str) -> bool:
                 if re.search(start + re.escape(token), raw):
                     return False
                 continue
+            if len(token) < _SHORT_TOKEN:
+                # "лс" and "pm" also start surnames and match initials
+                if re.search(rf"(?<![^\W_]){re.escape(token)}(?![^\W_])", raw):
+                    return False
+                continue
             # Anchor at a word start so bait words still match with any suffix
             # ("порнуха", "sexchat") without firing on Middlesex or Профессор.
             pattern = re.compile(r"\b" + re.escape(token))
-            if pattern.search(normalized) or pattern.search(collapsed):
+            if pattern.search(normalized) or pattern.search(
+                    joined if len(token) <= _SHORT_TOKEN else collapsed):
                 return False
 
     profanity_detected, _ = check_for_profanity_all(name)

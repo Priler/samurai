@@ -9,6 +9,7 @@ from .helpers import (
     remove_prefix,
     get_cpu_freq,
     get_message_text,
+    has_extra_content,
     escape_html,
 )
 from .localization import get_string, _, _random
@@ -25,6 +26,7 @@ __all__ = [
     "remove_prefix",
     "get_cpu_freq",
     "get_message_text",
+    "has_extra_content",
     "escape_html",
     "get_string",
     "_",

@@ -1,0 +1,18 @@
+# Secrets and local data must not end up in the image
+.env
+.env.*
+!.env.example
+data/
+*.sqlite
+*.sqlite-*
+*.db
+*.session
+
+.git
+.idea
+.vscode
+.venv
+venv
+env
+**/__pycache__
+**/*.pyc

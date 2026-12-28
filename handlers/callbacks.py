@@ -19,11 +19,11 @@ from config import config
 from db.models import Member, Spam
 from services.reports import claim_report_action, finish_report_action
 from services.cache import (
-    queue_member_update, retrieve_or_create_member, invalidate_nsfw_cache, invalidate_tgmember_cache, mark_nsfw_profile_checked
+    queue_member_update, invalidate_nsfw_cache, invalidate_tgmember_cache, mark_nsfw_profile_checked
 )
 from services.recent_messages import ban_and_cleanup
 from services.reactions import restrict_member, ban_member
-from services import bot_names
+from services import bot_names, strikes
 from utils import get_string, _random, MemberStatus
 from handlers.personal_actions import pending_messages
 
@@ -247,17 +247,6 @@ async def callback_report_delete_and_ban(call: CallbackQuery) -> None:
     await call.answer(text="Done")
 
 
-async def _clear_strikes(user_id: int) -> None:
-    """Give a wrongly punished member a clean start."""
-    member = await retrieve_or_create_member(user_id)
-    if member.reputation_points < 0 or member.violations_count_spam:
-        await queue_member_update(
-            user_id,
-            reputation_points=max(0, -member.reputation_points),
-            violations_count_spam=-member.violations_count_spam,
-        )
-
-
 @router.callback_query(F.data.startswith("notbot_"))
 @safe_callback
 async def callback_not_a_bot(call: CallbackQuery) -> None:
@@ -280,7 +269,7 @@ async def callback_not_a_bot(call: CallbackQuery) -> None:
         logger.exception("Failed to unban exempted user %s in chat %s", user_id, chat_id)
         await call.answer("⚠️ Исключение сохранено, но разбанить не удалось. Повторите.", show_alert=True)
         return
-    await _clear_strikes(user_id)
+    await strikes.clear_strikes(user_id)
     invalidate_nsfw_cache(user_id)
     mark_nsfw_profile_checked(user_id)
     await call.message.edit_text(call.message.html_text + "\n\n✅ Пользователь отмечен как не бот.")

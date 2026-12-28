@@ -59,6 +59,17 @@ async def strike(
     return banned
 
 
+async def clear_strikes(user_id: int) -> None:
+    """Give a wrongly punished member a clean start."""
+    member = await retrieve_or_create_member(user_id)
+    if member.reputation_points < 0 or member.violations_count_spam:
+        await queue_member_update(
+            user_id,
+            reputation_points=max(0, -member.reputation_points),
+            violations_count_spam=-member.violations_count_spam,
+        )
+
+
 def format_signals(text: str | None, signals) -> str:
     return (
         f"{escape_html(text or '[ранее отправленные сообщения]')}\n\n"

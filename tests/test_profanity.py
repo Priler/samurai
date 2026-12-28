@@ -1,4 +1,7 @@
 import unittest
+from unittest.mock import patch
+
+from config import config
 
 from services.profanity import (
     CensureLineResult,
@@ -41,6 +44,15 @@ class ProfanityServiceTestCase(unittest.TestCase):
     def test_all_languages_and_mixed_language_names(self):
         self.assertEqual(check_for_profanity_all("hello world"), (False, None))
         self.assertFalse(check_name_for_violations("John хуй"))
+
+    def test_initials_and_surnames_are_not_bait_names(self):
+        with patch.object(config.spam, "name_blacklist_ru", ["впн", "лс", "личк"]), \
+             patch.object(config.spam, "name_blacklist_en", ["vpn", "pm"]):
+            for name in ("Л. Семёнов", "Л Смирнова", "Р. Матвеев", "P. Morgan", "В.П. Новиков", "S. Exton", "Л.С."):
+                self.assertTrue(check_name_for_violations(name), name)
+            for name in ("пиши в лс", "Аня | ЛС", "write PM", "pm_me", "ВПН бесплатно", "в.п.н даром",
+                         "s e x", "s.e.x.y", "п.о.р.н.о", "по рно", "sexchat"):
+                self.assertFalse(check_name_for_violations(name), name)
 
     def test_common_confusables_are_detected(self):
         self.assertTrue(check_for_profanity("sh1t", "en").detected)

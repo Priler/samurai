@@ -199,9 +199,7 @@ class BaitModerationTests(unittest.IsolatedAsyncioTestCase):
         call = SimpleNamespace(
             data=f"notbot_{CHAT}_1", bot=self.bot, answer=AsyncMock(), from_user=SimpleNamespace(id=config.bot.owner),
             message=SimpleNamespace(html_text="log", edit_text=AsyncMock()))
-        with patch.object(callbacks, "retrieve_or_create_member", new=strikes.retrieve_or_create_member), \
-             patch.object(callbacks, "queue_member_update", new=strikes.queue_member_update):
-            await callbacks.callback_not_a_bot(call)
+        await callbacks.callback_not_a_bot(call)
         self.bot.unban_chat_member.assert_awaited_once_with(CHAT, 1, only_if_banned=True)
         self.assertEqual((self.members[1].reputation_points, self.members[1].violations_count_spam), (0, 0))
 

@@ -9,8 +9,10 @@ import asyncio
 import io
 import logging
 import random
+import re
 from contextlib import suppress
 from datetime import datetime
+from functools import wraps
 from typing import Optional
 
 from aiohttp import ClientError
@@ -47,13 +49,14 @@ from services.cache import (
     MemberData
 )
 from services.announcements import track_message
+from services.translit import to_cyrillic
 from services import bait, burst, strikes
 from services import reactions
 from services.recent_messages import delete_recent_messages, delete_message_if_present, ban_and_cleanup
 from utils import (
     get_string, _random, user_mention, write_log, 
     generate_log_message, remove_prefix, get_message_text,
-    MemberStatus, escape_html
+    MemberStatus, escape_html, has_extra_content
 )
 
 router = Router(name="group_events")
@@ -63,7 +66,8 @@ MEDIA_CONTENT_TYPES = {
     ContentType.PHOTO, ContentType.VIDEO, ContentType.AUDIO,
     ContentType.DOCUMENT, ContentType.VOICE, ContentType.VIDEO_NOTE,
     ContentType.ANIMATION, ContentType.STICKER,
-    ContentType.STORY, ContentType.PAID_MEDIA
+    ContentType.STORY, ContentType.PAID_MEDIA, ContentType.LIVE_PHOTO,
+    ContentType.POLL, ContentType.VENUE, ContentType.CHECKLIST
 }
 
 # media types only handled by on_user_media (not covered by on_user_message)
@@ -75,11 +79,51 @@ MEDIA_ONLY_CONTENT_TYPES = {
 
 ### COMMAND HANDLERS (must be before catch-all) ###
 
+def moderate_extra_content(handler):
+    """A command must not shield the text or media sent along with it."""
+    @wraps(handler)
+    async def wrapper(message: Message) -> None:
+        if (has_extra_content(message)
+                and await _process_user_message(message, count_clean_message=True)):
+            return
+        await handler(message)
+    return wrapper
+
+
 # fun command
 @router.message(InMainGroups(), Command("бу", prefix="!/"))
+@moderate_extra_content
 async def on_bu(message: Message) -> None:
     """Fun command - bot gets 'scared'."""
     await message.reply(_random("bu-responses"))
+
+
+# translit -> Cyrillic
+@router.message(
+    InMainGroups(),
+    Command("рус", "ru", "translit", prefix="!/"),
+    ThrottleFilter(interval=5, per_member=True, per_group=True)
+)
+@moderate_extra_content
+async def on_translit(message: Message) -> None:
+    """Rewrite the replied-to message, typed in Latin letters, in Cyrillic."""
+    target = message.reply_to_message
+    source = get_message_text(target) if target and not target.is_automatic_forward else None
+    if not source:
+        await message.reply("Ответьте этой командой на сообщение, написанное транслитом.")
+        return
+
+    result = to_cyrillic(source)
+    if result == source:
+        await message.reply("Тут нечего переводить, транслита не вижу.")
+        return
+    # The profanity filter reads Cyrillic better, so the bot must not spell it out
+    result = re.sub(r"\w+", lambda word: (
+        word.group()[0] + "*" * (len(word.group()) - 1)
+        if check_for_profanity_all(word.group())[0] else word.group()
+    ), result)
+    with suppress(TelegramBadRequest):  # the original may be gone already
+        await target.reply(f"🔤 {escape_html(result[:4000])}")
 
 
 # rules (throttled per group)
@@ -88,6 +132,7 @@ async def on_bu(message: Message) -> None:
     Command("rules", "правила", prefix="!/"),
     ThrottleFilter(interval=60, per_group=True)
 )
+@moderate_extra_content
 async def on_rules(message: Message) -> None:
     """Show chat rules (throttled per group - once per minute)."""
     await message.answer(get_string("rules-message"))
@@ -99,6 +144,7 @@ async def on_rules(message: Message) -> None:
     Command("me", "я", "info", "инфо", "lvl", "лвл", "whoami", "neofetch", "fastfetch", prefix="!/"),
     ThrottleFilter(interval=60, per_member=True, per_group=True)
 )
+@moderate_extra_content
 async def on_me(message: Message) -> None:
     """Show user info and reputation."""
     if message.reply_to_message and not message.reply_to_message.is_automatic_forward:
@@ -352,6 +398,8 @@ async def on_user_join(message: Message) -> None:
 @router.message(InMainGroups(), F.content_type == ContentType.VOICE)
 async def on_user_voice(message: Message) -> None:
     """React to voice messages (discourage them)."""
+    if message.from_user is None or await _process_user_message(message, count_clean_message=True):
+        return
     if random.random() < 0.75:  # 75% chance
         await message.reply(_random("voice-responses"))
         await queue_member_update(message.from_user.id, reputation_points=-10)
@@ -563,9 +611,11 @@ async def on_edited_user_message(message: Message) -> None:
     await _process_user_message(message, count_clean_message=False)
 
 
-async def _process_user_message(message: Message, count_clean_message: bool) -> None:
+async def _process_user_message(message: Message, count_clean_message: bool) -> bool:
     """
     Process every user message - profanity, spam, reputation.
+
+    Returns True if the message was removed.
     
     NOTE: This handler MUST be last in this file!
     """
@@ -574,25 +624,25 @@ async def _process_user_message(message: Message, count_clean_message: bool) -> 
 
     # skip channel-originated messages (sender_chat set, from_user is None)
     if message.from_user is None:
-        return
+        return False
 
     # Anonymous admins and the linked channel write under shared service accounts
     if message.sender_chat is not None and (
             message.sender_chat.id == message.chat.id
             or config.groups.is_linked_channel(message.sender_chat.id)):
-        return
+        return False
 
     if count_clean_message and message.external_reply and await _handle_external_reply(message):
-        return
+        return True
     if count_clean_message and message.forward_origin and await _handle_user_forward(message):
-        return
+        return True
 
     member = await retrieve_or_create_member(message.from_user.id)
     tg_member = await retrieve_tgmember(message.bot, message.chat.id, message.from_user.id)
 
     # skip admins
     if tg_member.status in MemberStatus.admin_statuses():
-        return
+        return False
 
     # record newcomer cohort before any filter can return, so a wave stays
     # visible even when individual messages are caught by other rules
@@ -627,13 +677,13 @@ async def _process_user_message(message: Message, count_clean_message: bool) -> 
             f"<i>Автор:</i> {user_mention(message.from_user)}",
             "🤖 Антиспам (кастомные эмодзи)", message.chat.title,
         )
-        return
+        return True
 
     # media restriction for low-rep users (including stickers)
     if message.content_type != ContentType.TEXT:
         if member.reputation_points < config.spam.allow_media_threshold:
             await message.delete()
-            return
+            return True
 
     msg_text = get_message_text(message)
     user_id = message.from_user.id
@@ -655,7 +705,7 @@ async def _process_user_message(message: Message, count_clean_message: bool) -> 
                 f"{escape_html(msg_text)}\n\n<i>Автор:</i> {user_mention(message.from_user)}",
                 "🤖 Антиспам (пробы / вес)", message.chat.title,
             )
-            return
+            return True
 
         # chinese spam bots
         if _contains_chinese(msg_text):
@@ -671,7 +721,7 @@ async def _process_user_message(message: Message, count_clean_message: bool) -> 
             await write_log(message.bot, log_msg, "🈲 Антиспам (CN)", message.chat.title)
             if count_clean_message:
                 await _maybe_autoban(message, member, 5, "CN-спам")
-            return
+            return True
 
         # invisible unicode spacing spam (Hangul filler chars between words)
         if (member.reputation_points < config.spam.links_rep_threshold and
@@ -688,7 +738,7 @@ async def _process_user_message(message: Message, count_clean_message: bool) -> 
             await write_log(message.bot, log_msg, "👻 Антиспам (невидимые символы)", message.chat.title)
             if count_clean_message:
                 await _maybe_autoban(message, member, 10, "невидимые символы")
-            return
+            return True
 
         # check profanity
         is_profanity, bad_word = check_for_profanity_all(msg_text)
@@ -704,7 +754,7 @@ async def _process_user_message(message: Message, count_clean_message: bool) -> 
             log_msg = escape_html(msg_text)
             log_msg += f"\n\n<i>Автор:</i> {user_mention(message.from_user)}"
             await write_log(message.bot, log_msg, "🤬 Антимат", message.chat.title)
-            return
+            return True
 
         # single-emoji spam (bots flooding with lone emojis)
         if (member.reputation_points < config.spam.single_emoji_rep_threshold and
@@ -722,7 +772,7 @@ async def _process_user_message(message: Message, count_clean_message: bool) -> 
                 "🤖 Антиспам (эмодзи)",
                 message.chat.title
             )
-            return
+            return True
 
         # link spam (t.me invites, external URLs) from low-rep users
         if (member.reputation_points < config.spam.links_rep_threshold and
@@ -742,10 +792,10 @@ async def _process_user_message(message: Message, count_clean_message: bool) -> 
             )
             if count_clean_message:
                 await _maybe_autoban(message, member, 10, "ссылка")
-            return
+            return True
 
         if signals is not None and await _check_bait_account(message, msg_text, signals):
-            return
+            return True
 
         # no profanity - check spam
         # skip expensive ML for trusted users
@@ -770,7 +820,7 @@ async def _process_user_message(message: Message, count_clean_message: bool) -> 
                 f"{escape_html(msg_text)}\n\n<i>Автор:</i> {user_mention(message.from_user)}",
                 "🤖 Антиспам (ML)", message.chat.title,
             )
-            return
+            return True
 
     # check for unwanted content (nsfw, suspicious profiles)
     handled = await check_for_unwanted(message, msg_text, member)
@@ -799,6 +849,8 @@ async def _process_user_message(message: Message, count_clean_message: bool) -> 
             messages_count=1,
             reputation_points=1
         )
+
+    return handled
 
 
 ### HELPER FUNCTIONS ###
@@ -1129,12 +1181,19 @@ def _contains_custom_emoji(message: Message) -> bool:
     )
 
 
+_BARE_LINK = re.compile(r"https?://|(?<!\w)(?:t|telegram)\.me/|(?<!\w)www\.", re.IGNORECASE)
+
+
 def _contains_link(message: Message) -> bool:
     """Return True if message contains any URL or clickable link.
 
     Uses Telegram's own entity parsing - covers plain URLs (http/https/t.me)
     and inline hyperlinks (text_link entities).
+    Polls, venues and checklists carry no such entities, so their text is searched.
     """
+    if getattr(message, "content_type", None) in (
+            ContentType.POLL, ContentType.VENUE, ContentType.CHECKLIST):
+        return bool(_BARE_LINK.search(get_message_text(message) or ""))
     entities = message.entities or message.caption_entities or []
     return any(e.type in ("url", "text_link") for e in entities)
 

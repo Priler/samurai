@@ -131,11 +131,28 @@ async def queue_member_update(user_id: int, **changes: int) -> None:
 @db_retry()
 async def _apply_member_update(user_id: int, changes: dict[str, int]) -> None:
     """Apply queued deltas to one member row. Retries on transient DB drops."""
-    member = await Member.objects.get(user_id=user_id)
-    for field, delta in changes.items():
-        current_value = getattr(member, field, 0)
-        setattr(member, field, current_value + delta)
-    await member.update()
+    await _write_member_deltas(user_id, changes)
+
+
+async def _write_member_deltas(user_id: int, changes: dict[str, int]) -> None:
+    table = Member.ormar_config.table
+    await Member.ormar_config.database.execute(
+        table.update().where(table.c.user_id == user_id).values(
+            {field: table.c[field] + delta for field, delta in changes.items()}
+        )
+    )
+
+
+async def _apply_in_one_transaction(updates: dict[int, dict[str, int]]) -> bool:
+    """One commit for everyone; False means nothing was written."""
+    try:
+        async with Member.ormar_config.database.transaction():
+            for user_id, changes in updates.items():
+                await _write_member_deltas(user_id, changes)
+        return True
+    except Exception:
+        logger.warning("Batch member update failed, applying one by one", exc_info=True)
+        return False
 
 
 async def flush_member_updates() -> int:
@@ -162,6 +179,10 @@ async def _flush_member_updates_locked(target_user_id: int | None = None) -> int
             changes = _pending_updates.pop(target_user_id, {})
             updates_copy = {target_user_id: changes} if changes else {}
     
+    # Cached members already include these deltas, so the cache stays valid
+    if len(updates_copy) > 1 and await _apply_in_one_transaction(updates_copy):
+        return len(updates_copy)
+
     count = 0
     failed_updates: dict[int, dict[str, int]] = {}
     
@@ -169,11 +190,6 @@ async def _flush_member_updates_locked(target_user_id: int | None = None) -> int
         try:
             await _apply_member_update(user_id, changes)
             count += 1
-
-            # Invalidate cache after update
-            invalidate_member_cache(user_id)
-        except ormar.NoMatch:
-            pass
         except Exception:
             logger.exception("Failed to flush updates for user %s", user_id)
             failed_updates[user_id] = changes

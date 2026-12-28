@@ -386,6 +386,11 @@ class ReactionPolicyTests(unittest.IsolatedAsyncioTestCase):
         await reaction_handlers.on_reaction(self.reaction())
         self.bot.delete_message_reaction.assert_not_awaited()
 
+    async def test_reaction_with_enough_reputation_makes_no_api_calls(self):
+        await cache.queue_member_update(123, reputation_points=1)
+        await reaction_handlers.on_reaction(self.reaction())
+        self.bot.get_chat_member.assert_not_awaited()
+
     async def test_member_update_applies_policy_for_new_arrival(self):
         event = SimpleNamespace(
             bot=self.bot, chat=Chat(id=-100123, type="supergroup"),

@@ -7,6 +7,7 @@ from .i18n import I18nMiddleware
 from .throttling import ThrottlingMiddleware
 from .recent_messages import RecentMessagesMiddleware
 from .reactions import ReactionsMiddleware
+from .usernames import UsernamesMiddleware
 
 
 def register_all_middlewares(
@@ -33,6 +34,10 @@ def register_all_middlewares(
     dp.message.middleware(i18n_middleware)
     dp.callback_query.middleware(i18n_middleware)
     dp.edited_message.middleware(i18n_middleware)
+
+    usernames = UsernamesMiddleware()
+    dp.message.outer_middleware(usernames)
+    dp.chat_member.outer_middleware(usernames)
 
     # Run before filters, including updates with no matching handler
     reactions = ReactionsMiddleware()
