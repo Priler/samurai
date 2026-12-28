@@ -158,9 +158,10 @@ class CommandModerationTests(unittest.IsolatedAsyncioTestCase):
     async def test_unban_does_not_kick_current_members(self):
         message = SimpleNamespace(
             bot=self.bot, chat=SimpleNamespace(id=CHAT), delete=AsyncMock(),
-            reply_to_message=SimpleNamespace(from_user=SimpleNamespace(id=6), reply=AsyncMock()))
+            reply_to_message=SimpleNamespace(
+                from_user=SimpleNamespace(id=6), reply=AsyncMock(), is_automatic_forward=None, sender_chat=None))
         self.bot.get_chat_member.return_value = SimpleNamespace(status="member")
-        await admin_actions.cmd_unban(message)
+        await admin_actions.cmd_unban(message, CommandObject(prefix="!", command="unban"))
         self.bot.unban_chat_member.assert_awaited_once_with(chat_id=CHAT, user_id=6, only_if_banned=True)
 
 

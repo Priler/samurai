@@ -32,6 +32,8 @@ class GroupsConfig(BaseModel):
     linked_channels: List[int] = []
     # time in seconds for new users media restriction
     new_users_nomedia: int = 7776000
+    # a ban (or unban) in one main group applies to all of them
+    ban_in_all_groups: bool = False
     
     # cached sets for O(1) lookup (populated after init)
     _main_set: set = set()
@@ -116,6 +118,13 @@ class SpamConfig(BaseModel):
     # Exact display names learning from moderator-confirmed report bans
     learned_name_rep_threshold: int = Field(default=30, ge=0)
     learned_name_autoban_threshold: int = Field(default=5, gt=0)
+
+    # avatars of bots banned by moderators, see services/avatars.py
+    known_avatar_enabled: bool = True
+    known_avatar_max_distance: int = Field(default=24, ge=0, le=128)  # differing bits out of 256
+
+    # "!raid": below this rep messages are removed while raid mode is on
+    raid_rep_threshold: int = Field(default=50, ge=0)
 
     # auto-ban for repeat spam offenders
     autoban_enabled: bool = True  # enable auto-ban for spam violations
@@ -239,6 +248,7 @@ class MLConfig(BaseModel):
     """ML model memory management settings."""
     # auto-unload models when not used
     auto_unload_enabled: bool = True
+    half_precision: bool = True
     
     # time in minutes before unloading spam model
     spam_ttl_minutes: int = 10
@@ -256,6 +266,13 @@ class ReactionsConfig(BaseModel):
     reconcile_interval_seconds: int = Field(default=21600, gt=0)
 
 
+class BackupConfig(BaseModel):
+    enabled: bool = True
+    interval_hours: int = Field(default=24, gt=0)
+    keep: int = Field(default=7, gt=0)
+    send_to_owner: bool = False
+
+
 class Config(BaseModel):
     bot: BotConfig = BotConfig()
     locale: LocaleConfig = LocaleConfig()
@@ -270,6 +287,7 @@ class Config(BaseModel):
     announcements: AnnouncementsConfig = AnnouncementsConfig()
     ml: MLConfig = MLConfig()
     reactions: ReactionsConfig = ReactionsConfig()
+    backup: BackupConfig = BackupConfig()
 
 
 def get_config_path() -> Path:

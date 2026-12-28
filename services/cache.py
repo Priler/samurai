@@ -21,7 +21,7 @@ from sqlalchemy.exc import IntegrityError
 from cachetools import TTLCache, LRUCache
 
 from config import config
-from db.database import db_retry
+from db.database import db_retry, on_own_connection
 from db.models import Member
 from services.gender import detect_gender as _detect_gender, Gender
 
@@ -145,10 +145,13 @@ async def _write_member_deltas(user_id: int, changes: dict[str, int]) -> None:
 
 async def _apply_in_one_transaction(updates: dict[int, dict[str, int]]) -> bool:
     """One commit for everyone; False means nothing was written."""
-    try:
+    async def write() -> None:
         async with Member.ormar_config.database.transaction():
             for user_id, changes in updates.items():
                 await _write_member_deltas(user_id, changes)
+
+    try:
+        await on_own_connection(write)
         return True
     except Exception:
         logger.warning("Batch member update failed, applying one by one", exc_info=True)

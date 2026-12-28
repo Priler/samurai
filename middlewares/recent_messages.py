@@ -10,7 +10,7 @@ from config import config
 from services.recent_messages import track_recent_message, delete_recent_messages, delete_message_if_present
 from services.cache import get_cached_nsfw_profile_result, retrieve_tgmember
 from services.bot_names import enforce_learned_name
-from services import strikes
+from services import stats, strikes
 from utils import MemberStatus, escape_html, get_message_text
 
 
@@ -56,6 +56,7 @@ class RecentMessagesMiddleware(BaseMiddleware):
                                 message_id=event.message_id,
                             )
                             return None
+                        stats.record("NSFW профиль (повтор)")
                         await delete_recent_messages(
                             event.bot, *key, exclude_message_id=event.message_id,
                         )

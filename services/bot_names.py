@@ -12,6 +12,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from config import config
+from services import stats
 from services.cache import queue_member_update, retrieve_or_create_member, retrieve_tgmember
 from services.recent_messages import ban_and_cleanup, delete_message_if_present, delete_recent_messages
 from utils import MemberStatus, escape_html, generate_log_message, get_message_text, user_mention
@@ -192,6 +193,7 @@ async def enforce_learned_name(message) -> bool:
     if not count:  # A moderator exempted this user while deletion was in flight.
         return True
     if new_hit:
+        stats.record("Имя забаненного бота")
         await queue_member_update(user_id, violations_count_spam=1, reputation_points=-5)
     await delete_recent_messages(message.bot, chat_id, user_id, exclude_message_id=message.message_id)
 

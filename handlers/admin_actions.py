@@ -3,22 +3,52 @@ Admin action handlers (ban, unban, etc.).
 """
 import logging
 import re
+from contextlib import suppress
+from datetime import datetime, timedelta, timezone
 
 from aiogram import Router
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.filters import Command, CommandObject
-from aiogram.types import Message
+from aiogram.types import ChatPermissions, Message
 
 from config import config
 from db.models import Member
-from services import strikes, usernames
+from services import avatars, raid, stats, strikes, usernames
 from services.cache import invalidate_nsfw_cache, retrieve_or_create_member
-from services.reactions import ban_member, lift_restrictions
+from services.reactions import ban_member, lift_restrictions, restrict_member, unban_member
 from filters import MemberCanRestrictFilter, InMainGroups, IsOwnerFilter
-from utils import escape_html, get_string, MemberStatus, user_mention, user_mention_by_id
+from utils import escape_html, get_restriction_time, get_string, MemberStatus, user_mention, user_mention_by_id
 
 router = Router(name="admin_actions")
 logger = logging.getLogger(__name__)
+
+_MAX_MUTE_SECONDS = 365 * 86400  # Telegram treats more than 366 days as forever
+_MAX_RAID_SECONDS = 86400
+
+
+def _replied_user(message: Message):
+    """Author of the replied-to message; channel posts and channel authors have none.
+
+    A comment without an explicit reply still "replies" to the channel post.
+    """
+    reply = message.reply_to_message
+    if reply is None or reply.is_automatic_forward or reply.sender_chat is not None:
+        return None
+    return reply.from_user
+
+
+def _wants_everywhere(command: CommandObject) -> bool | None:
+    """"all" after !ban or !unban; None leaves the choice to the config."""
+    return True if (command.args or "").strip().lower() in ("all", "все", "везде") else None
+
+
+def _format_duration(seconds: int) -> str:
+    minutes = max(1, round(seconds / 60))
+    days, minutes = divmod(minutes, 1440)
+    hours, minutes = divmod(minutes, 60)
+    parts = ((days, "д"), (hours, "ч"), (minutes, "мин"))
+    return " ".join(f"{value} {unit}" for value, unit in parts if value)
+
 
 _USER_ID = re.compile(r"(?:id)?(\d{1,19})", re.IGNORECASE)  # the logs show "id123"
 _USERNAME = re.compile(r"(?:@|(?:https?://)?t\.me/)?([a-z]\w{3,31})/?", re.IGNORECASE)
@@ -29,9 +59,9 @@ _USERNAME = re.compile(r"(?:@|(?:https?://)?t\.me/)?([a-z]\w{3,31})/?", re.IGNOR
     Command("ban", prefix="!/"),
     MemberCanRestrictFilter()
 )
-async def cmd_ban(message: Message) -> None:
+async def cmd_ban(message: Message, command: CommandObject) -> None:
     """Ban a user (reply to their message)."""
-    if not message.reply_to_message:
+    if _replied_user(message) is None:
         await message.reply(get_string("error_no_reply"))
         return
 
@@ -50,7 +80,8 @@ async def cmd_ban(message: Message) -> None:
     # ban
     await ban_member(message.bot,
         chat_id=message.chat.id,
-        user_id=message.reply_to_message.from_user.id
+        user_id=message.reply_to_message.from_user.id,
+        everywhere=_wants_everywhere(command)
     )
 
     await message.reply_to_message.reply(get_string("resolved_ban"))
@@ -61,9 +92,9 @@ async def cmd_ban(message: Message) -> None:
     Command("unban", prefix="!/"),
     MemberCanRestrictFilter()
 )
-async def cmd_unban(message: Message) -> None:
+async def cmd_unban(message: Message, command: CommandObject) -> None:
     """Unban a user (reply to their message)."""
-    if not message.reply_to_message:
+    if _replied_user(message) is None:
         await message.reply(get_string("error_no_reply"))
         return
 
@@ -80,14 +111,90 @@ async def cmd_unban(message: Message) -> None:
     await message.delete()
 
     # unban
-    # without only_if_banned Telegram removes a current member from the chat
-    await message.bot.unban_chat_member(
-        chat_id=message.chat.id,
-        user_id=message.reply_to_message.from_user.id,
-        only_if_banned=True
+    await unban_member(
+        message.bot, message.chat.id, message.reply_to_message.from_user.id,
+        everywhere=_wants_everywhere(command)
     )
 
     await message.reply_to_message.reply(get_string("resolved_unban"))
+
+
+@router.message(InMainGroups(), Command("mute", "мут", prefix="!/"), MemberCanRestrictFilter())
+async def cmd_mute(message: Message, command: CommandObject) -> None:
+    """Forbid a user to write for a while (reply to their message)."""
+    user = _replied_user(message)
+    if user is None:
+        await message.reply(get_string("error_no_reply"))
+        return
+    seconds = get_restriction_time((command.args or "").strip())
+    if seconds is None or seconds > _MAX_MUTE_SECONDS:
+        await message.reply("Укажите срок: <code>!mute 30m</code>, <code>!mute 2h</code> или <code>!mute 7d</code>.")
+        return
+    role = await message.bot.get_chat_member(message.chat.id, user.id)
+    if role.status in MemberStatus.admin_statuses():
+        await message.reply("Админа замутить нельзя.")
+        return
+
+    await restrict_member(
+        message.bot, chat_id=message.chat.id, user_id=user.id,
+        permissions=ChatPermissions(can_send_messages=False),
+        until_date=datetime.now(timezone.utc) + timedelta(seconds=seconds),
+    )
+    with suppress(TelegramBadRequest):
+        await message.delete()
+    await message.reply_to_message.reply(f"🤐 {user_mention(user)} молчит {_format_duration(seconds)}.")
+
+
+@router.message(InMainGroups(), Command("unmute", "размут", prefix="!/"), MemberCanRestrictFilter())
+async def cmd_unmute(message: Message) -> None:
+    """Let a muted user write again (reply to their message)."""
+    user = _replied_user(message)
+    if user is None:
+        await message.reply(get_string("error_no_reply"))
+        return
+    role = await lift_restrictions(message.bot, message.chat.id, user.id, unban=False)
+    if role is None or role.status != "restricted":
+        await message.reply("Этот пользователь не в муте.")
+        return
+    with suppress(TelegramBadRequest):
+        await message.delete()
+    await message.reply_to_message.reply(f"🗣 {user_mention(user)} снова может писать.")
+
+
+@router.message(InMainGroups(), Command("raid", "рейд", prefix="!/"), MemberCanRestrictFilter())
+async def cmd_raid(message: Message, command: CommandObject) -> None:
+    """Let only members with enough reputation write for a while."""
+    chat_id, argument = message.chat.id, (command.args or "").strip().lower()
+    if argument in ("off", "stop", "стоп", "выкл"):
+        await message.reply("🛡 Режим рейда выключен." if raid.stop(chat_id) else "Режим рейда и так выключен.")
+        return
+    if not argument:
+        left = raid.seconds_left(chat_id)
+        await message.reply(
+            (f"🛡 Режим рейда включён, осталось {_format_duration(left)}." if left else "Режим рейда выключен.")
+            + "\n<code>!raid 30m</code> включает, <code>!raid off</code> выключает."
+        )
+        return
+    seconds = get_restriction_time(argument)
+    if seconds is None or seconds > _MAX_RAID_SECONDS:
+        await message.reply("Укажите срок не больше суток: <code>!raid 30m</code> или <code>!raid 2h</code>.")
+        return
+    raid.start(chat_id, seconds)
+    await message.answer(
+        f"🛡 <b>Режим рейда на {_format_duration(seconds)}.</b>\n"
+        f"Писать могут только участники с репутацией от {config.spam.raid_rep_threshold}."
+    )
+
+
+@router.message(IsOwnerFilter(), Command("stats", "стата", prefix="!/"))
+async def cmd_stats(message: Message, command: CommandObject) -> None:
+    """Show what moderation removed lately (owner only, works in PM and groups)."""
+    days = _parse_count(command, default=7, max_val=90)
+    removals, actions = await stats.summary(days)
+    lines = [f"📊 <b>Модерация за {days} дн.</b>\n", f"<b>Срабатываний: {sum(count for _, count in removals)}</b>"]
+    lines += [f"{escape_html(kind)}: {count}" for kind, count in removals]
+    lines += ["", *(f"{escape_html(kind)}: {count}" for kind, count in actions.items())]
+    await message.reply("\n".join(lines))
 
 
 async def _find_target(message: Message, command: CommandObject) -> tuple[int | None, str | None]:
@@ -147,6 +254,7 @@ async def cmd_purify(message: Message, command: CommandObject) -> None:
     if user is not None:
         # Otherwise the next small violation would ban them again
         await strikes.clear_strikes(user_id)
+        await avatars.forget(user_id)
         invalidate_nsfw_cache(user_id)
         member = await retrieve_or_create_member(user_id)
         lines.append(f"\nРепутация: {member.reputation_points}, спам-нарушения сброшены.")

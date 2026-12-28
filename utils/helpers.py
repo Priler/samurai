@@ -129,7 +129,7 @@ async def write_log(
 
 def get_restriction_time(string: str) -> Optional[int]:
     """
-    Get user restriction time in seconds.
+    Get user restriction time in seconds. Russian units work too ("2ч").
 
     Args:
         string: Time string (e.g., "2h", "1d", "30m")
@@ -140,17 +140,19 @@ def get_restriction_time(string: str) -> Optional[int]:
     if len(string) < 2:
         return None
 
-    letter = string[-1]
+    letter = string[-1].lower()
     try:
         number = int(string[:-1])
     except (TypeError, ValueError):
         return None
     else:
-        if letter == "m":
+        if number <= 0:
+            return None
+        if letter in "mм":
             return 60 * number
-        elif letter == "h":
+        elif letter in "hч":
             return 3600 * number
-        elif letter == "d":
+        elif letter in "dд":
             return 86400 * number
         else:
             return None

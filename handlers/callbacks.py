@@ -19,11 +19,11 @@ from config import config
 from db.models import Member, Spam
 from services.reports import claim_report_action, finish_report_action
 from services.cache import (
-    queue_member_update, invalidate_nsfw_cache, invalidate_tgmember_cache, mark_nsfw_profile_checked
+    queue_member_update, invalidate_nsfw_cache, mark_nsfw_profile_checked
 )
 from services.recent_messages import ban_and_cleanup
-from services.reactions import restrict_member, ban_member
-from services import bot_names, strikes
+from services.reactions import restrict_member, ban_member, unban_member
+from services import avatars, bot_names, stats, strikes
 from utils import get_string, _random, MemberStatus
 from handlers.personal_actions import pending_messages
 
@@ -245,6 +245,7 @@ async def callback_report_delete_and_ban(call: CallbackQuery) -> None:
         + ("\n⚠️ Имя не удалось сохранить." if not name_saved else "")
     )
     await call.answer(text="Done")
+    await avatars.learn(call.bot, user_id)
 
 
 @router.callback_query(F.data.startswith("notbot_"))
@@ -263,12 +264,13 @@ async def callback_not_a_bot(call: CallbackQuery) -> None:
         await call.answer("❌ Не удалось сохранить исключение. Повторите.", show_alert=True)
         return
     try:
-        await call.bot.unban_chat_member(chat_id, user_id, only_if_banned=True)
-        invalidate_tgmember_cache(chat_id, user_id)
+        await unban_member(call.bot, chat_id, user_id)
     except TelegramAPIError:
         logger.exception("Failed to unban exempted user %s in chat %s", user_id, chat_id)
         await call.answer("⚠️ Исключение сохранено, но разбанить не удалось. Повторите.", show_alert=True)
         return
+    stats.record(stats.NOT_BOT)
+    await avatars.forget(user_id)
     await strikes.clear_strikes(user_id)
     invalidate_nsfw_cache(user_id)
     mark_nsfw_profile_checked(user_id)
@@ -690,6 +692,7 @@ async def callback_spam_ban(call: CallbackQuery) -> None:
         call.message.html_text + "\n\n❌ <b>Юзер забанен, сообщение помечено как спам</b>"
     )
     await call.answer(text="Done")
+    await avatars.learn(call.bot, user_id)
 
 
 @router.callback_query(F.data.startswith("spam_invert_"))
@@ -747,6 +750,7 @@ async def callback_nsfw_ban(call: CallbackQuery) -> None:
         call.message.html_text + "\n\n❌ <b>Юзер забанен за NSFW изображение профиля.</b>"
     )
     await call.answer(text="Done")
+    await avatars.learn(call.bot, user_id)
 
 
 @router.callback_query(F.data.startswith("nsfw_safe_"))
@@ -754,6 +758,7 @@ async def callback_nsfw_ban(call: CallbackQuery) -> None:
 async def callback_nsfw_safe(call: CallbackQuery) -> None:
     """Mark as not NSFW."""
     member_id = int(call.data.split("_")[2])
+    stats.record(stats.NOT_NSFW)
 
     try:
         member = await Member.objects.get(id=member_id)

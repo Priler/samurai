@@ -234,6 +234,14 @@ docker run -d --name samurai-bot \
 
 The data volume preserves the SQLite database and announcement timestamps across container replacement. Port `8080` is only needed when `[healthcheck].enabled = true`.
 
+### Backups
+
+Every 24 hours the bot writes all its tables and learned names to `data/backups` and keeps the last 7 files (`[backup]` in `config.toml`). They are on the same machine as the bot, so copy them elsewhere or set `send_to_owner = true`. To load one into an **empty** database, stop the bot and run:
+
+```bash
+python tools/restore_backup.py data/backups/samurai-YYYYMMDD-HHMMSS.zip
+```
+
 ### Health checks (heartbeat)
 
 When enabled in `config.toml`, the HTTP server exposes:
@@ -303,8 +311,11 @@ Reply with `!рус` (also `!ru`, `!translit`) to a message typed in Latin lette
 
 | Command | Description |
 |---------|-------------|
-| `!ban` | Ban user (reply) |
-| `!unban` | Unban user (reply) |
+| `!ban [all]` | Ban user (reply); `all` bans in every main group |
+| `!unban [all]` | Unban user (reply) |
+| `!mute <30m/2h/7d>` | Forbid a user to write for a while (reply) |
+| `!unmute` | Lift a mute (reply) |
+| `!raid <30m/2h>` / `!raid off` | Let only members with enough reputation write; resets on restart |
 | `!ping` | Check bot status |
 | `!prof <text>` | Check text for profanity |
 
@@ -313,6 +324,7 @@ Reply with `!рус` (also `!ru`, `!translit`) to a message typed in Latin lette
 | Command | Description |
 |---------|-------------|
 | `!purify <id or @username>` | Unban and unmute a user in all main groups, reset negative reputation and spam violations (also as a reply; works in PM). `@username` works only for users the bot has already seen |
+| `!stats [days]` | Show what moderation removed, 7 days by default |
 | `!spam` | Mark message as spam (reply) |
 | `!reward <points>` | Add reputation points |
 | `!punish <points>` | Remove reputation points |

@@ -6,13 +6,14 @@ from contextlib import suppress
 from datetime import datetime
 from weakref import WeakValueDictionary
 
-from aiogram.exceptions import TelegramRetryAfter, TelegramBadRequest, TelegramForbiddenError
+from aiogram.exceptions import TelegramAPIError, TelegramRetryAfter, TelegramBadRequest, TelegramForbiddenError
 from aiogram.types import ChatPermissions
 from cachetools import TTLCache
 
 from config import config
 from db.database import ormar_config
 from db.models import Member, ReactionRestriction
+from services import stats
 from services.cache import retrieve_or_create_member, invalidate_tgmember_cache
 from utils.enums import MemberStatus
 
@@ -194,11 +195,47 @@ async def restrict_member(bot, **kwargs):
         result = await bot.restrict_chat_member(**kwargs)
         invalidate_tgmember_cache(chat_id, user_id)
         _synced.pop((chat_id, user_id), None)
+    stats.record(stats.MUTES)
     notify_reputation_change(user_id)
     return result
 
 
-async def ban_member(bot, **kwargs):
+async def ban_member(bot, *, everywhere: bool | None = None, **kwargs):
+    """Ban in one chat, or in all main groups (``everywhere``, by default from config)."""
+    result = await _ban_in_chat(bot, **kwargs)
+    stats.record(stats.BANS)
+    for chat_id in _other_groups(kwargs["chat_id"], everywhere):
+        try:
+            await _ban_in_chat(bot, **{**kwargs, "chat_id": chat_id})
+        except TelegramAPIError:  # the ban that was asked for is already in place
+            logger.exception("Failed to extend the ban of user %s to chat %s", kwargs["user_id"], chat_id)
+    return result
+
+
+async def unban_member(bot, chat_id: int, user_id: int, *, everywhere: bool | None = None) -> None:
+    """Undo ban_member with the same reach. Never removes a current member."""
+    await _unban_in_chat(bot, chat_id, user_id)
+    for other in _other_groups(chat_id, everywhere):
+        try:
+            await _unban_in_chat(bot, other, user_id)
+        except TelegramAPIError:
+            logger.exception("Failed to unban user %s in chat %s", user_id, other)
+
+
+def _other_groups(chat_id: int, everywhere: bool | None) -> list[int]:
+    if everywhere is None:
+        everywhere = config.groups.ban_in_all_groups
+    return [other for other in config.groups.main if other != chat_id] if everywhere else []
+
+
+async def _unban_in_chat(bot, chat_id: int, user_id: int) -> None:
+    async with _lock(chat_id, user_id):
+        await bot.unban_chat_member(chat_id=chat_id, user_id=user_id, only_if_banned=True)
+        invalidate_tgmember_cache(chat_id, user_id)
+        _synced.pop((chat_id, user_id), None)
+
+
+async def _ban_in_chat(bot, **kwargs):
     """A reaction permission write must finish before a concurrent bot ban."""
     chat_id, user_id = kwargs["chat_id"], kwargs["user_id"]
     async with _lock(chat_id, user_id):
@@ -209,13 +246,15 @@ async def ban_member(bot, **kwargs):
     return result
 
 
-async def lift_restrictions(bot, chat_id: int, user_id: int):
-    """Unban or fully unmute one user. Returns their role before the change, if known."""
+async def lift_restrictions(bot, chat_id: int, user_id: int, *, unban: bool = True):
+    """Unmute and optionally unban one user. Returns their role before the change, if known."""
     async with _lock(chat_id, user_id):
         role = await lookup_member(bot, chat_id, user_id)
         if role is None:
             return None
         if role.status == "kicked":
+            if not unban:
+                return role
             await bot.unban_chat_member(chat_id=chat_id, user_id=user_id, only_if_banned=True)
         elif role.status == "restricted":
             # All permissions lift the restriction; chat defaults still apply

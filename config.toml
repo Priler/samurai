@@ -33,6 +33,10 @@ linked_channels = []
 # time in seconds for new users media restriction
 new_users_nomedia = 7776000
 
+# true = every ban and unban applies to all main groups, not only the one it happened in
+# ("!ban all" and "!unban all" do that for a single user regardless of this setting)
+ban_in_all_groups = false
+
 
 
 [spam]
@@ -143,6 +147,16 @@ bait_wave_min_accounts = 3
 # appended to the built-in lists (porn/18+/onlyfans/etc)
 name_blacklist_ru = ["🎀", "впн", "🌼", "лс", "личк"]
 name_blacklist_en = ["🎀", "vpn", "🌼", "pm"]
+
+
+# Avatars of accounts banned through the report/spam/NSFW buttons are remembered;
+# newcomers with a near-identical one get a strike (needs [nsfw].enabled)
+known_avatar_enabled = true
+# how different a copy may be, 0-128; higher catches more but risks mistakes
+known_avatar_max_distance = 24
+
+# while "!raid" is on, messages from members below this reputation are removed
+raid_rep_threshold = 50
 
 
 # auto-ban users who exceed spam violations threshold
@@ -300,6 +314,9 @@ utc_offset = 5
 
 
 [ml]
+# keep model weights in half precision: about 330 MB less RAM, same verdicts
+half_precision = true
+
 # Auto-unload ML models when not used to save RAM
 auto_unload_enabled = false
 
@@ -320,3 +337,15 @@ rep_threshold = 50
 
 # full rescan of all known members (active members are synced on every message)
 reconcile_interval_seconds = 21600
+
+
+[backup]
+# Backup of all bot tables to data/backups; restore with tools/restore_backup.py
+enabled = true
+interval_hours = 24
+
+# how many backups to keep
+keep = 7
+
+# also send each backup to the bot owner in PM (contains user IDs, usernames and spam texts)
+send_to_owner = false

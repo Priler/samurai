@@ -12,6 +12,8 @@ import logging
 import sys
 from contextlib import suppress
 
+import libs.lazy_aiogram  # noqa: F401  must stay above every aiogram import, saves ~340 MB
+
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
@@ -24,7 +26,7 @@ from services.announcements import set_bot as set_announcements_bot, run_schedul
 from services.healthcheck import start_health_server, stop_health_server, get_health_server
 from services.cache import start_batch_flush_task, stop_batch_flush_task, flush_member_updates
 from services import ml_manager
-from services import reactions, usernames
+from services import avatars, backup, reactions, stats, usernames
 
 # Configure logging
 logging.basicConfig(
@@ -49,11 +51,15 @@ async def on_startup(bot: Bot) -> None:
     await init_db()
     logger.info("Database connected")
     await usernames.start()
+    await avatars.start()
+    await stats.start()
     await reactions.start(bot)
 
     # Start batch member update flush task (interval from config)
     start_batch_flush_task()
     logger.info("Batch flush task started")
+
+    backup.start(bot)
 
     # Setup announcements
     set_announcements_bot(bot)
@@ -94,6 +100,8 @@ async def on_shutdown(bot: Bot) -> None:
         logger.info("Scheduler stopped")
 
     await reactions.stop()
+    await backup.stop()
+    await stats.stop()
 
     # Stop batch flush task and flush remaining updates
     await stop_batch_flush_task()

@@ -50,7 +50,7 @@ from services.cache import (
 )
 from services.announcements import track_message
 from services.translit import to_cyrillic
-from services import bait, burst, strikes
+from services import avatars, bait, burst, raid, stats, strikes
 from services import reactions
 from services.recent_messages import delete_recent_messages, delete_message_if_present, ban_and_cleanup
 from utils import (
@@ -80,10 +80,10 @@ MEDIA_ONLY_CONTENT_TYPES = {
 ### COMMAND HANDLERS (must be before catch-all) ###
 
 def moderate_extra_content(handler):
-    """A command must not shield the text or media sent along with it."""
+    """A command must not shield the text or media sent along with it, nor work in a raid."""
     @wraps(handler)
     async def wrapper(message: Message) -> None:
-        if (has_extra_content(message)
+        if ((has_extra_content(message) or raid.is_active(message.chat.id))
                 and await _process_user_message(message, count_clean_message=True)):
             return
         await handler(message)
@@ -438,6 +438,7 @@ async def on_user_location(message: Message) -> None:
             reputation_points=-10
         )
 
+        stats.record("📍 Антиспам (геолокация)")
         await write_log(
             message.bot,
             f"Геолокация удалена\n\n<i>Автор:</i> {user_mention(message.from_user)}\n"
@@ -476,6 +477,7 @@ async def _handle_external_reply(message: Message) -> bool:
         )
 
         msg_text = get_message_text(message) or "[медиа без текста]"
+        stats.record("↩️ Антиспам (кросс-чат)")
         await write_log(
             message.bot,
             f"{escape_html(msg_text)}\n\n<i>Автор:</i> {user_mention(message.from_user)}",
@@ -548,6 +550,7 @@ async def _handle_user_forward(message: Message) -> bool:
         elif isinstance(origin, MessageOriginHiddenUser):
             forward_from = f"👤 {escape_html(origin.sender_user_name)}"
 
+        stats.record("📨 Антиспам (форвард)")
         await write_log(
             message.bot,
             f"Удалён форвард от: {forward_from}\n\n"
@@ -661,6 +664,13 @@ async def _process_user_message(message: Message, count_clean_message: bool) -> 
             member.messages_count, _is_quick_comment(message),
         )
 
+    # No penalty: ordinary newcomers write during a raid too
+    if (count_clean_message and raid.is_active(message.chat.id)
+            and member.reputation_points < config.spam.raid_rep_threshold):
+        await delete_message_if_present(message)
+        stats.record("Режим рейда")
+        return True
+
     # Telegram embeds custom emoji artwork in text/caption entities, so the
     # usual media-type and Unicode single-emoji checks do not cover it.
     if (member.reputation_points < config.spam.custom_emoji_rep_threshold
@@ -671,6 +681,7 @@ async def _process_user_message(message: Message, count_clean_message: bool) -> 
                 message.from_user.id, violations_count_spam=1, reputation_points=-5,
             )
             await _maybe_autoban(message, member, 5, "кастомные эмодзи")
+        stats.record("🤖 Антиспам (кастомные эмодзи)")
         await write_log(
             message.bot,
             f"{escape_html(get_message_text(message) or '[кастомный эмодзи]')}\n\n"
@@ -683,6 +694,7 @@ async def _process_user_message(message: Message, count_clean_message: bool) -> 
     if message.content_type != ContentType.TEXT:
         if member.reputation_points < config.spam.allow_media_threshold:
             await message.delete()
+            stats.record("Медиа от новичка")
             return True
 
     msg_text = get_message_text(message)
@@ -700,6 +712,7 @@ async def _process_user_message(message: Message, count_clean_message: bool) -> 
             if count_clean_message:
                 await queue_member_update(user_id, violations_count_spam=1, reputation_points=-5)
                 await _maybe_autoban(message, member, 5, "пробы / вес")
+            stats.record("🤖 Антиспам (пробы / вес)")
             await write_log(
                 message.bot,
                 f"{escape_html(msg_text)}\n\n<i>Автор:</i> {user_mention(message.from_user)}",
@@ -718,6 +731,7 @@ async def _process_user_message(message: Message, count_clean_message: bool) -> 
 
             log_msg = escape_html(msg_text)
             log_msg += f"\n\n<i>Автор:</i> {user_mention(message.from_user)}"
+            stats.record("🈲 Антиспам (CN)")
             await write_log(message.bot, log_msg, "🈲 Антиспам (CN)", message.chat.title)
             if count_clean_message:
                 await _maybe_autoban(message, member, 5, "CN-спам")
@@ -735,6 +749,7 @@ async def _process_user_message(message: Message, count_clean_message: bool) -> 
 
             log_msg = escape_html(msg_text)
             log_msg += f"\n\n<i>Автор:</i> {user_mention(message.from_user)}"
+            stats.record("👻 Антиспам (невидимые символы)")
             await write_log(message.bot, log_msg, "👻 Антиспам (невидимые символы)", message.chat.title)
             if count_clean_message:
                 await _maybe_autoban(message, member, 10, "невидимые символы")
@@ -753,6 +768,7 @@ async def _process_user_message(message: Message, count_clean_message: bool) -> 
 
             log_msg = escape_html(msg_text)
             log_msg += f"\n\n<i>Автор:</i> {user_mention(message.from_user)}"
+            stats.record("🤬 Антимат")
             await write_log(message.bot, log_msg, "🤬 Антимат", message.chat.title)
             return True
 
@@ -766,6 +782,7 @@ async def _process_user_message(message: Message, count_clean_message: bool) -> 
                     user_id, violations_count_spam=1, reputation_points=-5
                 )
 
+            stats.record("🤖 Антиспам (эмодзи)")
             await write_log(
                 message.bot,
                 f"{escape_html(msg_text)}\n\n<i>Автор:</i> {user_mention(message.from_user)}",
@@ -784,6 +801,7 @@ async def _process_user_message(message: Message, count_clean_message: bool) -> 
                     user_id, violations_count_spam=1, reputation_points=-10
                 )
 
+            stats.record("🔗 Антиспам (ссылка)")
             await write_log(
                 message.bot,
                 f"{escape_html(msg_text)}\n\n<i>Автор:</i> {user_mention(message.from_user)}",
@@ -815,6 +833,7 @@ async def _process_user_message(message: Message, count_clean_message: bool) -> 
             
             if count_clean_message:
                 await _maybe_autoban(message, member, 5, "спам")
+            stats.record("🤖 Антиспам (ML)")
             await write_log(
                 message.bot,
                 f"{escape_html(msg_text)}\n\n<i>Автор:</i> {user_mention(message.from_user)}",
@@ -835,8 +854,12 @@ async def _process_user_message(message: Message, count_clean_message: bool) -> 
             message.bot, message.chat, message.from_user,
             config.spam.bait_strong_penalty if strong else config.spam.bait_penalty,
             "🔞 NSFW профиль", escape_html(msg_text or "[медиа без текста]"),
-            message_id=message.message_id,
+            message_id=message.message_id, count=False,  # counted by _report_nsfw
         )
+
+    if (not handled and count_clean_message
+            and member.reputation_points < config.spam.learned_name_rep_threshold):
+        handled = await _check_known_avatar(message, msg_text)
 
     # coordinated newcomer burst (many fresh accounts talking at once)
     if not handled and count_clean_message:
@@ -915,6 +938,22 @@ async def _check_bait_account(
     return True
 
 
+async def _check_known_avatar(message: Message, msg_text: Optional[str]) -> bool:
+    """Strike a newcomer who shows the avatar of a banned bot."""
+    user = message.from_user
+    owner = avatars.match(user.id)
+    if owner is None or await strikes.is_exempt(user.id):
+        return False
+    await delete_message_if_present(message)
+    await strikes.strike(
+        message.bot, message.chat, user, config.spam.bait_penalty, "🖼 Аватар забаненного бота",
+        f"{escape_html(msg_text or '[медиа без текста]')}\n\n"
+        f"<i>Такой же аватар был у забаненного</i> <code>id{owner}</code>",
+        message_id=message.message_id,
+    )
+    return True
+
+
 def _pick_photo_size(sizes):
     """Smallest size that still covers the model input; the original is wasted traffic."""
     for size in sizes[:-1]:
@@ -929,6 +968,12 @@ def _predict_image_bytes(data: bytes) -> dict:
         return nsfw_predict(np.asarray(image.convert("RGB")))
 
 
+def _analyze_photo(data: bytes, file_unique_id: str) -> dict:
+    """Classify, and fingerprint the same download for the avatar check."""
+    avatars.remember_photo(file_unique_id, avatars.fingerprint_bytes(data))
+    return _predict_image_bytes(data)
+
+
 async def _classify_photo(bot, user_id: int, sizes) -> tuple[Optional[str], Optional[dict]]:
     """Return (level, scores). Level is None when the photo could not be checked."""
     photo = _pick_photo_size(sizes)
@@ -938,7 +983,8 @@ async def _classify_photo(bot, user_id: int, sizes) -> tuple[Optional[str], Opti
     try:
         img_file = await bot.get_file(photo.file_id)
         file_bytes = await bot.download_file(img_file.file_path)
-        prediction = await asyncio.to_thread(_predict_image_bytes, file_bytes.getvalue())
+        prediction = await asyncio.to_thread(
+            _analyze_photo, file_bytes.getvalue(), photo.file_unique_id)
     except (TelegramAPIError, ClientError, asyncio.TimeoutError, UnidentifiedImageError, OSError):
         logging.getLogger(__name__).exception("Failed to check a photo of user %s", user_id)
         return None, None
@@ -965,6 +1011,7 @@ async def check_for_unwanted(message: Message, msg_text: Optional[str], member: 
             0 <= (message.date - post_date).total_seconds() <= interval):
             try:
                 await message.delete()
+                stats.record("🤖 Антибот")
                 await write_log(
                     message.bot,
                     f"Удалено сообщение: {escape_html(msg_text or '[медиа без текста]')}\n\n<i>Автор:</i> {user_mention(message.from_user)}",
@@ -1031,6 +1078,8 @@ async def check_for_unwanted(message: Message, msg_text: Optional[str], member: 
         unchecked = False
         for index, sizes in enumerate(profile_photos.photos[:config.nsfw.profile_photos_to_check]):
             level, prediction = await _classify_photo(message.bot, user_id, sizes)
+            if index == 0:
+                avatars.set_current(user_id, sizes)
             if level is None:
                 unchecked = True
                 continue
@@ -1071,6 +1120,8 @@ async def _check_newcomer_burst(
         with suppress(TelegramBadRequest):
             await message.delete()
 
+    if enforcing:
+        stats.record("Наплыв новых аккаунтов")
     if burst.should_alert(message.chat.id) or enforcing:
         await write_log(
             message.bot,
@@ -1121,6 +1172,7 @@ async def _report_nsfw(
     """Delete message and report to log channel with action buttons."""
     # Enforce first so an unavailable logs channel cannot leave content up
     await delete_message_if_present(message)
+    stats.record(log_label)
     if cleanup_recent:
         try:
             await delete_recent_messages(

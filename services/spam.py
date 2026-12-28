@@ -17,6 +17,9 @@ import unicodedata
 import torch
 from transformers import AutoTokenizer, AutoModelForSequenceClassification
 
+from config import config
+from services.half_precision import shrink
+
 logger = logging.getLogger(__name__)
 
 MODEL_PATH = "ruspam_model/torch/"
@@ -112,6 +115,8 @@ def _get_model() -> AutoModelForSequenceClassification:
         if not any(p.is_meta for p in _model.parameters()):
             _model.to("cpu")
         _model.eval()  # Set to evaluation mode
+        if config.ml.half_precision:
+            shrink(_model)
     return _model
 
 

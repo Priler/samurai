@@ -16,6 +16,9 @@ from PIL import Image
 import torch
 import numpy as np
 
+from config import config
+from services.half_precision import shrink
+
 logger = logging.getLogger(__name__)
 
 MODEL_NAME = "prithivMLmods/siglip2-x256-explicit-content"
@@ -59,6 +62,8 @@ def _get_model():
                 MODEL_NAME, low_cpu_mem_usage=False, device_map=None
             )
             _model.eval()
+            if config.ml.half_precision:
+                shrink(_model)
         return _model
 
 

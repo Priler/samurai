@@ -1,4 +1,5 @@
 import asyncio
+import contextvars
 import functools
 import logging
 
@@ -89,6 +90,19 @@ async def _ensure_connected() -> None:
             logger.info("Reconnected to database")
         except Exception as exc:
             logger.warning("DB reconnect failed: %s", exc)
+
+
+async def on_own_connection(func, *args):
+    """
+    Run a coroutine function on a database connection nobody else uses.
+
+    ``databases`` keeps the connection in a context variable, and every task
+    started after init_db() inherits the same one. Plain queries take turns on
+    it, but a transaction does not wait for them: it breaks the MySQL protocol
+    state and pulls queries of other tasks into itself. So anything that opens
+    a transaction must go through here.
+    """
+    return await asyncio.create_task(func(*args), context=contextvars.Context())
 
 
 async def init_db() -> None:

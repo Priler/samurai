@@ -137,6 +137,23 @@ class MemberUpdateTests(unittest.IsolatedAsyncioTestCase):
         await cache.queue_member_update(123, violations_count_spam=1)
         self.assertEqual((cached.reputation_points, cached.violations_count_spam), (12, 1))
 
+    async def test_batch_transaction_does_not_share_the_common_connection(self):
+        # All handler tasks inherit this connection from startup
+        shared, used = self.database.connection(), []
+        actual = cache._write_member_deltas
+
+        async def spy(*args):
+            used.append(self.database.connection())
+            await actual(*args)
+
+        await cache.queue_member_update(123, reputation_points=1)
+        await cache.queue_member_update(456, reputation_points=1)
+        with patch.object(cache, "_write_member_deltas", side_effect=spy):
+            await cache.flush_member_updates()
+        self.assertEqual(len(used), 2)
+        self.assertNotIn(shared, used)
+        self.assertIs(used[0], used[1])
+
     async def test_failed_batch_is_rolled_back_and_applied_once(self):
         await Member.objects.create(user_id=456, reputation_points=0)
         actual, calls = cache._write_member_deltas, []

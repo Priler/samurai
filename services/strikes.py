@@ -5,7 +5,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from config import config
-from services import bot_names
+from services import bot_names, stats
 from services.cache import queue_member_update, retrieve_or_create_member
 from services.recent_messages import ban_and_cleanup, delete_recent_messages
 from utils import escape_html, generate_log_message, user_mention
@@ -23,9 +23,12 @@ async def is_exempt(user_id: int) -> bool:
 
 
 async def strike(
-    bot, chat, user, points: int, label: str, details: str, *, message_id: int | None = None
+    bot, chat, user, points: int, label: str, details: str, *,
+    message_id: int | None = None, count: bool = True,
 ) -> bool:
     """Take reputation, remove recent messages, ban at the floor. Returns True if banned."""
+    if count:
+        stats.record(label)
     await queue_member_update(user.id, violations_count_spam=1, reputation_points=-points)
     member = await retrieve_or_create_member(user.id)
     reputation = member.reputation_points
